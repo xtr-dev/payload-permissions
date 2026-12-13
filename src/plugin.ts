@@ -44,7 +44,10 @@ export interface PermissionChangeEvent {
   before: null | Record<string, unknown>
   /** The collection the document is in. */
   collection: string
-  /** `role`: a role document. `user`: the roles or capabilities on a user. `grant`: a scoped grant. */
+  /**
+   * `role`: a role document. `user`: the roles or capabilities on a user, also when a
+   * user who held any is deleted. `grant`: a scoped grant.
+   */
   kind: 'grant' | 'role' | 'user'
   operation: 'create' | 'delete' | 'update'
   req: PayloadRequest
@@ -100,11 +103,15 @@ export interface PermissionsPluginOptions<
   grants?: { overrides?: (collection: CollectionConfig) => CollectionConfig; slug?: string } | false
   /** Texts of the errors users can see; each replaces the English default. */
   messages?: Partial<PermissionMessages>
-  /** Called after a role, a user's global roles or capabilities, or a scoped grant changed. */
+  /**
+   * Called after a role, a user's global roles or capabilities, or a scoped grant
+   * changed, and after a user who held roles or capabilities was deleted.
+   */
   onChange?: (event: PermissionChangeEvent) => Promise<void> | void
   /**
-   * Called when stored data holds a capability the code does not define. The default
-   * logs a warning. The capability grants nothing either way.
+   * Called when a role, a user, a stored grant or a grant from a resolver names a
+   * capability the code does not define. `source` says which. The default logs a
+   * warning. The capability grants nothing either way.
    */
   onUnknownCapability?: (info: { capabilities: string[]; payload: Payload; source: string }) => void
   /**
@@ -703,6 +710,50 @@ export const permissionsPlugin =
       fields: [...collection.fields, ...userFields(collection.slug)],
       hooks: {
         ...collection.hooks,
+        afterRead: [
+          ...(collection.hooks?.afterRead ?? []),
+          // Payload finds the user of an API key with a list query, in which the field
+          // hook above leaves the snapshot out. Without it the user of such a request
+          // would fail every synchronous check (`userHas`, `userIsSuperUser`) that the
+          // same user passes after a login. That one lookup is recognised by all of:
+          // nobody is authenticated yet, the request carries a key for this collection,
+          // and the query is on `apiKeyIndex`, a field Payload lets no client query.
+          async ({ doc, findMany, query, req }) => {
+            if (
+              findMany &&
+              !req.user &&
+              doc?.id !== undefined &&
+              req.headers?.get('Authorization')?.startsWith(`${collection.slug} API-Key `) &&
+              JSON.stringify(query ?? {}).includes('"apiKeyIndex"')
+            ) {
+              doc[fields.effective] = await perms.snapshot({
+                payload: req.payload,
+                req,
+                user: { ...doc, collection: collection.slug },
+              })
+            }
+            return doc
+          },
+        ],
+        afterDelete: [
+          ...(collection.hooks?.afterDelete ?? []),
+          // A deleted user's roles and capabilities are gone with them, which an audit
+          // log has to show like any other change to who holds what. A user who held
+          // neither changes nothing. Their scoped grants are deleted and reported one by
+          // one, as grants.
+          async ({ doc, req }) => {
+            if ([fields.roles, fields.capabilities].some((name) => idList(doc?.[name]).length > 0)) {
+              await notify({
+                after: null,
+                before: doc,
+                collection: collection.slug,
+                kind: 'user',
+                operation: 'delete',
+                req,
+              })
+            }
+          },
+        ],
         afterChange: [
           ...(collection.hooks?.afterChange ?? []),
           async ({ doc, operation, previousDoc, req }) => {
@@ -1074,13 +1125,44 @@ export const permissionsPlugin =
       // version, so the access function alone cannot be relied on to see a move.
       // They are `beforeValidate` hooks because that is the stage at which Payload tells
       // a field hook whether access control is overridden.
+      //
+      // A create is judged on the data as it will be stored, which a field hook does
+      // not have: Payload fills in a field's default, and on a duplicate the value of
+      // the copied document, after that field's hooks have run. The collection's
+      // `beforeValidate` hook runs after all fields and sees them, but is not told
+      // whether access control is overridden. So the field hook notes the data objects
+      // of creates that override access, and the collection hook judges every other
+      // create. Payload hands both hooks the same object. Should a Payload version stop
+      // doing so, trusted creates would be refused, which the tests notice, rather than
+      // untrusted ones let through.
+      const trustedCreates = new WeakSet<object>()
       if (
         declaration.scopeWriteChecks &&
         declaration.scopeFields.length > 0 &&
         (checksCreate || checksUpdate)
       ) {
         replace(slug, 'declared with scopedBy', (collection) => {
-          const copy = { ...collection, fields: cloneFields(collection.fields) }
+          const copy: CollectionConfig = {
+            ...collection,
+            fields: cloneFields(collection.fields),
+            hooks: {
+              ...collection.hooks,
+              beforeValidate: [
+                // Before the collection's own hooks: one of them may return a new data
+                // object, which the note taken by the field hook would not be on.
+                async ({ data, operation, req }) => {
+                  if (operation === 'create' && checksCreate && !(data && trustedCreates.has(data))) {
+                    const effective = await perms.effective(req)
+                    if (!perms.createAllowed(effective, createCapability, slug, data, false)) {
+                      throw forbidden(messages.outsideScope({ capability: createCapability, req }))
+                    }
+                  }
+                  return data
+                },
+                ...(collection.hooks?.beforeValidate ?? []),
+              ],
+            },
+          }
           declaration.scopeFields.forEach((scopeField, index) => {
             // Present: `relationshipTo` has checked every scope field.
             const field = findField(copy.fields, scopeField.field) as Field
@@ -1089,14 +1171,10 @@ export const permissionsPlugin =
               'beforeValidate',
               async ({ data, operation, originalDoc, overrideAccess, req, value }) => {
                 if (overrideAccess) {
-                  return value
-                }
-                // One judgement per document: only the first scope field makes it.
-                if (operation === 'create' && checksCreate && index === 0) {
-                  const effective = await perms.effective(req)
-                  if (!perms.createAllowed(effective, createCapability, slug, data, false)) {
-                    throw forbidden(messages.outsideScope({ capability: createCapability, req }))
+                  if (operation === 'create' && index === 0 && data) {
+                    trustedCreates.add(data)
                   }
+                  return value
                 }
                 if (operation === 'update' && checksUpdate && value !== undefined) {
                   const before = idList(originalDoc?.[scopeField.field])

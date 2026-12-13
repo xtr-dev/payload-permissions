@@ -20,7 +20,7 @@ The API of `@xtr-dev/payload-permissions`. The plugin's options are in the [READ
 | `@xtr-dev/payload-permissions/client` | `PermissionsProvider`, `usePermissions`, `snapshotHas` and their types. It imports React and nothing from `payload`, so it is safe in the browser |
 | `@xtr-dev/payload-permissions/admin` | `CapabilitiesField`, the picker. Payload loads it through the import map. Your code does not import it |
 
-The types exported from the main entry: `Permissions`, `InferCapability`, `PermissionsPluginOptions`, `SystemRole`, `PermissionChangeEvent`, `PermissionMessages`, `CollectionDeclaration`, `ScopeTypeDeclaration`, `GroupDeclaration`, `Grant`, `GrantResolver`, `CheckContext`, `HasOptions`, `AccessOptions`, `PermissionsSnapshot` and `SnapshotCheckOptions`.
+The types exported from the main entry: `Permissions`, `InferCapability`, `PermissionsPluginOptions`, `SystemRole`, `PermissionChangeEvent`, `PermissionMessages`, `CollectionDeclaration`, `ScopeTypeDeclaration`, `GroupDeclaration`, `Grant`, `GrantResolver`, `GroupMembershipArgs`, `CheckContext`, `HasOptions`, `AccessOptions`, `PermissionsSnapshot` and `SnapshotCheckOptions`. `Effective`, `RoleCatalogue` and `PermissionsBinding` are exported because they appear in the signatures of the members that are for the plugin itself (listed at the end of [The permissions object](#the-permissions-object)); your code has no use for them.
 
 `InferCapability<typeof perms>` is the union of the capability strings of a permissions object, for typing your own functions and the `usePermissions` hook.
 
@@ -63,7 +63,7 @@ In this table `ctx` is a `PayloadRequest` or `{ payload, user, req? }`. The help
 |---|---|---|
 | `crud(slug)` | `{ create, read, update, delete, readVersions }` | An access function for each of the five operations. A declared action among `create`, `read`, `update` and `delete` checks `<slug>:<action>`, and `readVersions` follows `read`. An operation whose action is not declared returns `false` for everyone except a super user. `admin` and `unlock` are not set. Throws for a collection that is not declared |
 | `can(capability, { collection? })` | `Access` | `true` for a user who holds the capability everywhere, a `Where` for one who holds it in some scopes, `false` otherwise. For the declared `<slug>:create` it behaves as `canCreate` |
-| `canCreate(capability, { collection? })` | `Access` | Never returns a `Where`. A scoped holder passes when the data names at least one scope and they hold the capability in every scope it names |
+| `canCreate(capability, { collection? })` | `Access` | Never returns a `Where`. A scoped holder passes when the data names at least one scope and they hold the capability in every scope it names. For the declared `<slug>:create`, data that names no scope passes when they hold the capability in at least one scope, and the scope fields' own check decides on the document as it will be stored. Not for a collection with `scopeWriteChecks: false` |
 | `canReadVersions(capability, { collection? })` | `Access` | `can` with its `Where` written for the versions of a collection |
 | `canField(capability, { collection? })` | `FieldAccess` | A scoped holder passes when the document at hand is in a scope where they hold the capability: the stored document on read and update, the incoming data on create |
 | `adminAccess(capability, { anyScope? })` | `({ req }) => Promise<boolean>` | For `access.admin` on the admin panel's user collection |
@@ -76,6 +76,7 @@ In this table `ctx` is a `PayloadRequest` or `{ payload, user, req? }`. The help
 | `userIsSuperUser(user)` | `boolean` | The synchronous form of `isSuperUser` |
 | `anyOf`, `allOf`, `firstOf` | `Access` | The [combinators](https://github.com/xtr-dev/payload-permissions/blob/main/README.md#combining-rules) |
 | `capabilities` | `string[]` | Every capability except `*`, the two built-in ones first |
+| `wildcard` | `'*'` | The capability that stands for all others, the same value as the exported `WILDCARD` |
 | `forget(ctx)` | `void` | Drops the capabilities worked out for this request. Call it after your own hook changed what the request's user holds, when the rest of the request should see the change |
 | `invalidateRoles(payload)` | `void` | Drops this instance's copy of the roles. Needed only after writing roles straight to the database |
 
@@ -103,7 +104,7 @@ The other members of the object (`bind`, `effective`, `roles`, `storedRoles`, `c
 |---|---|---|
 | `roles` | relationship to `roles`, many | Roles the user holds everywhere |
 | `capabilities` | text, many values | Capabilities the user holds everywhere, besides those of the roles |
-| `permissions` | JSON, computed, not stored | The user's [snapshot](#the-snapshot-and-the-endpoint). Present when one user document is read (`findByID`, login, the user of a request), and left out of lists, where it would cost a query per row. Hidden in the admin panel |
+| `permissions` | JSON, computed, not stored | The user's [snapshot](#the-snapshot-and-the-endpoint). Present when one user document is read (`findByID`, login) and on the user of a request, whether it was authenticated with a cookie, a token or an API key. Left out of lists, where it would cost a query per row. Hidden in the admin panel |
 
 All three are readable by the user concerned and by users who hold `permissions:manage-grants` everywhere.
 
@@ -151,7 +152,7 @@ Without a login it answers `200` with empty lists and `"user": null`. Every answ
 
 | Export | What it is |
 |---|---|
-| `PermissionsProvider` | Props: `initial` (a snapshot from `perms.snapshot` in a server component) and `endpoint` (default `'/api/permissions/me'`). With `initial` nothing is fetched until `refresh` is called. Without it the provider asks the endpoint once, with the session cookie |
+| `PermissionsProvider` | Props: `initial` (a snapshot from `perms.snapshot` in a server component) and `endpoint` (default `'/api/permissions/me'`). With `initial` nothing is fetched until `refresh` is called. Without it the provider asks the endpoint once, with the session cookie. A new `initial` from a later server render replaces the snapshot in use; the same object passed again does not |
 | `usePermissions<Capability>()` | Returns `{ has, loading, refresh, snapshot }`. Throws `usePermissions needs a PermissionsProvider above it.` outside a provider |
 
 - `has(capability, options?)` takes the options of `snapshotHas`.

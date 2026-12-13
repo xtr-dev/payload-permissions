@@ -59,6 +59,18 @@ describe('system roles', () => {
     expect((await storedRole('admin')).capabilities).toEqual(['*'])
   })
 
+  it('cannot be told by a request to skip these two rules, as the plugin\'s own start-up sync is', async () => {
+    // The sync marks its writes on the request context. A client has no way to set that.
+    const marked = { context: { permissionsSystemRoleSync: true }, permissionsSystemRoleSync: true }
+    const query = '?context[permissionsSystemRoleSync]=true&permissionsSystemRoleSync=true'
+    const emptied = await rest(app, 'PATCH', `/roles/${roleID.admin}${query}`, { body: { ...marked, capabilities: ['posts:read'] }, token: admin.token })
+    expect(emptied.status).toBe(400)
+    const widened = await rest(app, 'PATCH', `/roles/${roleID.viewer}${query}`, { body: { ...marked, capabilities: ['posts:read', 'posts:update'] }, token: admin.token })
+    expect(widened.status).toBe(400)
+    expect((await storedRole('admin')).capabilities).toEqual(['*'])
+    expect((await storedRole('viewer')).capabilities).toEqual(['posts:read'])
+  })
+
   it('refuse edits to capabilities that code owns, and take them from code at start-up', async () => {
     const response = await rest(app, 'PATCH', `/roles/${roleID.viewer}`, { body: { capabilities: ['posts:read', 'posts:update'] }, token: admin.token })
     expect(response.status).toBe(400)
@@ -314,6 +326,25 @@ describe('onChange', () => {
     ])
     expect(events[2].before).toMatchObject({ id: user.id })
     expect(events[5].after).toBeNull()
+  })
+})
+
+describe('onChange after a user is deleted', () => {
+  it('reports the roles and capabilities that went with the user, and stays silent for a user who held none', async () => {
+    const holder = await createActor(app, { capabilities: ['posts:read'], roles: ['editor'] })
+    const empty = await createActor(app)
+    await app.payload.update({ id: empty.id, collection: 'users', data: { roles: [] } })
+    events.length = 0
+    await app.payload.delete({ id: holder.id, collection: 'users' })
+    await app.payload.delete({ id: empty.id, collection: 'users' })
+    expect(events.map((event) => `${event.kind}:${event.operation}`)).toEqual(['user:delete'])
+    expect(events[0].after).toBeNull()
+    expect(events[0].collection).toBe('users')
+    expect(events[0].before).toMatchObject({ id: holder.id, capabilities: ['posts:read'] })
+    const roles = (events[0].before?.roles as Array<{ id: number | string } | number | string>).map((role) =>
+      String(typeof role === 'object' ? role.id : role),
+    )
+    expect(roles).toEqual([String(roleID.editor)])
   })
 })
 

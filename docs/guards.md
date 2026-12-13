@@ -158,7 +158,9 @@ It is called once per request and user, with `{ user, payload, req? }`. Judge th
 
 ## An audit log
 
-`onChange` is called after a role was created, changed or deleted, after the `roles` or `capabilities` of a user changed, and after a grant was created, changed or deleted. The plugin stores nothing itself.
+`onChange` is called after a role was created, changed or deleted, after the `roles` or `capabilities` of a user changed, after a user who held any of either was deleted, and after a grant was created, changed or deleted. The plugin stores nothing itself.
+
+Deleting a user also deletes their grants, and each of those is reported as a grant.
 
 ```ts
 permissionsPlugin(perms, {

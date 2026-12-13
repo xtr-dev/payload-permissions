@@ -526,7 +526,7 @@ Four rules also apply to server code that overrides access, because they keep th
 - A system role cannot be deleted, and its key cannot change.
 - A role declared `protected` keeps `*`, so one edit cannot lock every administrator out.
 - The capabilities of a role declared `codeOwned` cannot be changed.
-- A capability the code does not define cannot be stored. One that is already stored and was later removed from the code grants nothing, and a warning is logged.
+- A capability the code does not define cannot be stored. One that is already stored and was later removed from the code grants nothing, and a warning is logged that names the role, user or grant it is on.
 
 The rule under [Public sign-up](#public-sign-up) is a fifth: it applies to every create that carries a request without a logged-in user, whether or not access is overridden.
 
@@ -610,7 +610,7 @@ Endpoints of another plugin make their own checks, and some call the Local API w
 | `endpoint` | `{ path? } \| false` | `{ path: '/permissions/me' }` | The endpoint the React provider reads. `false` adds none |
 | `admin` | `{ capabilityPicker?, group? }` | `{ capabilityPicker: true }` | `capabilityPicker: false` shows capability lists as plain text inputs, and no import map entry is needed. `group` is the navigation group of the roles and grants collections |
 | `onChange` | `(event) => void \| Promise<void>` | none | Called after a role, a user's roles or capabilities, or a grant changed. See [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md#an-audit-log) |
-| `onUnknownCapability` | `({ capabilities, payload, source }) => void` | logs a warning | Called when stored data holds a capability the code does not define |
+| `onUnknownCapability` | `({ capabilities, payload, source }) => void` | logs a warning | Called when a role, a user, a grant or a grant resolver names a capability the code does not define. `source` says which one |
 | `messages` | `Partial<PermissionMessages>` | English texts | The texts of the errors users can see. See [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md#messages) |
 
 Changing a slug, a field name or `userCollections`, and declaring the first scope, changes the database schema, so Postgres and SQLite need a new migration. Adding or removing a capability does not: capability lists are stored as text.

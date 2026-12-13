@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { Actor, TestApp } from './helpers/app.js'
 
-import { createActor, ids, rest, severalInstances, startApp } from './helpers/app.js'
+import { createActor, grant, ids, rest, severalInstances, startApp } from './helpers/app.js'
 
 let app: TestApp
 let admin: Actor
@@ -16,7 +16,18 @@ let post: { id: number | string }
 const unknownReports = vi.fn()
 
 beforeAll(async () => {
-  app = await startApp('core', { options: { onUnknownCapability: unknownReports } })
+  app = await startApp('core', {
+    options: {
+      // Answers for one user only, with a capability the code does not define.
+      grantResolvers: [
+        {
+          grantsFor: ({ user }) =>
+            user.name === 'resolved' ? [{ capabilities: ['retired:resolved', 'pages:read'] as never, scope: null }] : [],
+        },
+      ],
+      onUnknownCapability: unknownReports,
+    },
+  })
   admin = await createActor(app, { roles: ['admin'] })
   editor = await createActor(app, { roles: ['editor'] })
   viewer = await createActor(app, { roles: ['viewer'] })
@@ -228,6 +239,36 @@ describe('stored capabilities the code does not define', () => {
     )
     const snapshot = await app.perms.snapshot({ payload: app.payload, user: editor.user })
     expect(snapshot.global).not.toContain('retired:capability')
+  })
+
+  it('are reported for a stored grant and for a grant from a resolver too', async () => {
+    const team = await app.payload.create({ collection: 'teams', data: { name: 'Reports' } })
+    const holder = await createActor(app)
+    const stored = await grant(app, holder, { id: team.id, collection: 'teams' }, { capabilities: ['posts:read'] })
+    // Written past the hooks, as a capability removed from the code would be left behind.
+    await app.payload.db.updateOne({
+      id: stored.id,
+      collection: 'permission-grants',
+      data: { ...(await app.payload.findByID({ id: stored.id, collection: 'permission-grants', depth: 0 })), capabilities: ['posts:read', 'retired:granted'] },
+    })
+    const inTeam = { scope: { team: team.id } }
+    expect(await app.perms.has({ payload: app.payload, user: holder.user }, 'posts:read', inTeam)).toBe(true)
+    expect(await app.perms.has({ payload: app.payload, user: holder.user }, 'retired:granted' as never, inTeam)).toBe(false)
+    expect(unknownReports).toHaveBeenCalledWith(
+      expect.objectContaining({ capabilities: ['retired:granted'], source: `grant permission-grants/${String(stored.id)}` }),
+    )
+
+    const resolved = await createActor(app)
+    const user = await app.payload.update({ id: resolved.id, collection: 'users', data: { name: 'resolved' } })
+    const context = { payload: app.payload, user: { ...user, collection: 'users' } }
+    expect(await app.perms.has(context, 'pages:read')).toBe(true)
+    expect(await app.perms.has(context, 'retired:resolved' as never)).toBe(false)
+    expect(unknownReports).toHaveBeenCalledWith(
+      expect.objectContaining({
+        capabilities: ['retired:resolved'],
+        source: `grant resolver 1 for user users/${String(resolved.id)}`,
+      }),
+    )
   })
 
   it('cannot be added through a write', async () => {

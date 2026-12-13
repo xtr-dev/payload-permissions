@@ -129,7 +129,7 @@ The two plugins answer different questions. Multi-tenant decides which tenant's 
 
 - Write collection access with `perms.crud(slug)`. Multi-tenant wraps the access functions a collection already has and adds its tenant constraint, so both apply. If you use `enforce`, list this plugin before multi-tenant in `plugins`, so that the wrapper sees the access this plugin set.
 - For roles per tenant, declare `scopes: { tenant: { collection: 'tenants' } }` and `scopedBy: { tenant: 'tenant' }` on the tenant's collections. Then either store grants in the grants collection, or add a `roles` field to each row of multi-tenant's `tenants` array on the user and read it in a [grant resolver](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#memberships-you-already-store).
-- Multi-tenant's `userHasAccessToAllTenants` option is synchronous and receives only the user. `(user) => perms.userIsSuperUser(user)` fits it: it reads the `permissions` field the plugin puts on the user document.
+- Multi-tenant's `userHasAccessToAllTenants` option is synchronous and receives only the user. `(user) => perms.userIsSuperUser(user)` fits it: it reads the `permissions` field the plugin puts on the user of every request, whether it came with a cookie, a token or an API key.
 
 Choose multi-tenant alone when every user of a tenant may do the same things. Choose this plugin alone when scopes are not tenants (teams, projects, single documents) or a document belongs to several. Use both when you need tenant isolation with its tenant selector in the admin panel, and different rights per user inside a tenant.
 
