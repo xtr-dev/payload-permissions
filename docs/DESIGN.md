@@ -277,9 +277,23 @@ Payload's `admin.hidden` receives only the user and must answer synchronously, s
 | The grants of the user and their groups | Loaded on the first check of a request | Current as of that request. |
 | The effective set | Memoised per request (or per `{ payload, user }` object) | Lives as long as the request. |
 
-Cost: a request that makes no check pays nothing. A request that makes any number of checks pays one grants query, one query per group type declared with `membersField`, and one roles query if the roles copy has expired. With `grants: false` and no resolver, checks are query-free.
+Cost: a request that makes no check pays nothing. A request that makes any number of checks pays one grants query, one query per group type declared with `membersField`, and one roles query if the roles copy has expired. A request that checks `permissions:manage-roles` or `permissions:manage-grants`, or that writes a role, a user's roles or capabilities, or a grant, always pays the roles query (see "Writes are decided from the stored roles"). With `grants: false` and no resolver, other checks are query-free.
 
 **The bound.** After a role is changed on one instance, every other instance stops honouring the old capabilities at most `roleCacheTtlMs` later, plus the duration of requests already in flight. `roleCacheTtlMs: 0` reloads roles on every request that makes a check, which makes the bound one request. Changes to a user's own roles, direct capabilities, group memberships and scoped grants take effect on that user's next request on every instance, since none of them are cached across requests.
+
+### Writes are decided from the stored roles
+
+The bound is acceptable for a check because a wrong answer ends with the copy. It is not acceptable for a write to the permission data: a write allowed from an old copy stores what the edited roles forbid, and stays stored after the copy has caught up. A manager whose role had just lost `posts:delete` on another instance could give that capability to themselves directly, and keep it.
+
+So everything that decides such a write reads the roles from the database, once per request and through the request's transaction when there is one (`perms.storedRoles`), and never from the copy:
+
+- every check of `permissions:manage-roles` and `permissions:manage-grants`, in the plugin's access functions and in a host's (`perms.can`, `canField`, `has`), which covers who may write roles, who may write the `roles` and `capabilities` fields of a user, and who may write or delete a grant;
+- what the writer holds, when a guard compares it with what a role, a user or a grant would contain after the write;
+- what the roles named in a user's `roles` field or in a grant contain.
+
+The user's own `roles` and `capabilities` come from `req.user`, which Payload loads for the request, and the grants are read per request, so nothing in these decisions is older than the request. A request that has read the stored roles uses them for its other checks as well, and outside a transaction the read also replaces the instance's copy.
+
+All other checks keep answering from the copy.
 
 The same-instance case has one gap. Payload runs `afterChange` hooks before it commits, so the instance that wrote a role can reload its copy from another request before the commit lands and keep the old roles for one more TTL. The bound above still holds.
 
@@ -325,7 +339,7 @@ The plugin also refuses a configuration it cannot check safely: a `scopedBy` fie
 - Escalation: granting what you do not hold, editing a role you hold to add capabilities, turning a scoped grant into a global one.
 - Self-assigned roles at sign-up: an anonymous REST or GraphQL create that carries roles or capabilities, through Payload's `first-register` route or a host endpoint that passes the request on.
 - Lockout by mistake: deleting or re-keying a system role, removing the wildcard from a protected role.
-- Stale authority: a revoked capability stays usable for at most the documented bound.
+- Stale authority: a capability taken from a role stays usable for checks for at most the documented bound, and cannot be turned into stored data in that time. Writes to roles, to a user's roles and capabilities and to grants are decided from the roles as stored, not from an instance's copy.
 - Typos: a capability string that does not exist fails to compile.
 - Leaking the permission model: role capabilities and other users' grants are readable only by those who manage them. Role keys and labels are readable by every logged-in user of a user collection, for the role picker.
 - Reading old data through versions: `perms.crud` and `enforce` scope `readVersions` like `read`.
