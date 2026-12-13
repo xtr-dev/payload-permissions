@@ -12,6 +12,10 @@ export default defineConfig({
   // workspace-level config and tries to write node_modules/.vite-temp there.
   cacheDir: path.resolve(dirname, 'node_modules/.vite'),
   test: {
+    // vitest 5 clears every mock's recorded calls before each test by default. The suite
+    // was written on vitest 4, where calls recorded by an earlier test or hook stay
+    // visible to the tests after it, so that behaviour is kept.
+    clearMocks: false,
     environment: 'node',
     globalSetup: ['./tests/helpers/globalSetup.ts'],
     hookTimeout: 120_000,
