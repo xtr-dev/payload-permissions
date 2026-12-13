@@ -84,7 +84,7 @@
     "@xtr-dev/payload-mailing": "0.13.0",
     "@xtr-dev/payload-notifications": "0.5.0",
     "@xtr-dev/payload-tx": "0.2.2",
-    "cross-env": "^7.0.3",
+    "cross-env": "^10.1.0",
     "eslint": "^9.23.0",
     "graphql": "^16.8.1",
     "happy-dom": "20.14.6",
