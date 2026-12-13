@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { Actor, TestApp } from './helpers/app.js'
 
-import { createActor, grant, ids, rest, startApp } from './helpers/app.js'
+import { createActor, grant, ids, rest, severalInstances, startApp } from './helpers/app.js'
 
 type Doc = { id: number | string } & Record<string, any>
 
@@ -143,7 +143,7 @@ describe('writing within a scope', () => {
 })
 
 describe('the hooks on the scope fields', () => {
-  it('refuse a create and a move outside the scope when the collection\'s own access lets them through', async () => {
+  it.skipIf(!severalInstances)('refuse a create and a move outside the scope when the collection\'s own access lets them through', async () => {
     const lax = await startApp('scopes-lax', {
       // A mistake a host can make: update access on the create operation. Payload reads
       // the `Where` that a scoped holder gets from it as consent.
@@ -176,7 +176,7 @@ describe('the hooks on the scope fields', () => {
       expect(fromHook.json.errors[0].message).toMatch(/posts:create/)
       expect((await lax.payload.count({ collection: 'posts' })).totalDocs).toBe(1)
       const { docs } = await lax.payload.find({ collection: 'posts' })
-      for (const path of [`/posts/${docs[0].id}`, '/posts?where[title][exists]=true']) {
+      for (const path of [`/posts/${docs[0].id}`, `/posts?where[id][in]=${docs[0].id}`]) {
         const moved = await rest(lax, 'PATCH', path, { body: { team: b.id }, token: user.token })
         expect(JSON.stringify(moved.json)).toMatch(/posts:update/)
       }

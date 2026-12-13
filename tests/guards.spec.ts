@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { PermissionChangeEvent } from '../src/index.js'
 import type { Actor, TestApp } from './helpers/app.js'
 
-import { createActor, rest, startApp } from './helpers/app.js'
+import { createActor, rest, severalInstances, startApp } from './helpers/app.js'
 
 let app: TestApp
 let admin: Actor
@@ -213,7 +213,7 @@ describe('defaults for new users', () => {
     expect((await storedUser(member)).roles).toEqual([roleID.member])
   })
 
-  it('gives the first user of the empty admin collection the first-user role', async () => {
+  it.skipIf(!severalInstances)('gives the first user of the empty admin collection the first-user role', async () => {
     const other = await startApp('guards-first', {
       options: { firstUserRole: 'admin', userCollections: ['users', 'customers'] },
     })
@@ -234,7 +234,7 @@ describe('defaults for new users', () => {
     }
   })
 
-  it('refuses roles and capabilities from an anonymous first registration outside the admin collection', async () => {
+  it.skipIf(!severalInstances)('refuses roles and capabilities from an anonymous first registration outside the admin collection', async () => {
     // Payload's first-register route creates the first account of any auth collection
     // with access control overridden and the visitor's own data.
     const other = await startApp('guards-register', { options: { userCollections: ['users', 'customers'] } })
