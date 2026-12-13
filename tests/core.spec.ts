@@ -214,7 +214,8 @@ describe('stored capabilities the code does not define', () => {
     await app.payload.db.updateOne({
       id: docs[0].id,
       collection: 'roles',
-      data: { capabilities: [...(docs[0].capabilities as string[]), 'retired:capability'] },
+      // The whole document: older Payload versions write every column in this call.
+      data: { ...docs[0], capabilities: [...(docs[0].capabilities as string[]), 'retired:capability'] },
     })
     app.perms.invalidateRoles(app.payload)
     expect(await app.perms.has({ payload: app.payload, user: editor.user }, 'posts:read')).toBe(true)

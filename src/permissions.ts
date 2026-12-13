@@ -20,13 +20,14 @@ export interface CollectionDeclarationObject<TScope extends string = string> {
    */
   creatorCapabilities?: readonly string[]
   /**
-   * `false` leaves out the plugin's hook that refuses a create, under access control,
-   * of a document in none of the scopes where the user holds `<slug>:create`. Do that
-   * only when the collection's own create access decides who may create where, for
-   * instance by a rule the plugin cannot express.
+   * `false` leaves out the plugin's two hooks on the scope fields, which refuse, under
+   * access control, a create in none of the scopes where the user holds
+   * `<slug>:create`, and an update that puts the document in a scope where they do not
+   * hold `<slug>:update`. Do that only when the collection's own access decides who may
+   * write where, for instance by a rule the plugin cannot express.
    * @default true
    */
-  createScopeCheck?: boolean
+  scopeWriteChecks?: boolean
   /** Allows grants whose scope is one document of this collection. */
   documentGrants?: boolean
   /**
@@ -229,7 +230,7 @@ export interface Effective {
 
 interface NormalisedCollection {
   actions: readonly string[]
-  createScopeCheck: boolean
+  scopeWriteChecks: boolean
   creatorCapabilities: readonly string[]
   documentGrants: boolean
   /** Pairs of scope collection slug and field name on the document. */
@@ -372,7 +373,7 @@ export class Permissions<
       capabilities.push(...own)
       collections.set(slug, {
         actions: object.actions,
-        createScopeCheck: object.createScopeCheck !== false,
+        scopeWriteChecks: object.scopeWriteChecks !== false,
         creatorCapabilities: object.creatorCapabilities ?? [],
         documentGrants: object.documentGrants === true,
         scopeFields,
@@ -385,7 +386,7 @@ export class Permissions<
       if (!collections.has(collection)) {
         collections.set(collection, {
           actions: [],
-          createScopeCheck: false,
+          scopeWriteChecks: false,
           creatorCapabilities: [],
           documentGrants: false,
           scopeFields: [],

@@ -1,10 +1,9 @@
 import { GRAPHQL_POST } from '@payloadcms/next/routes'
-import { getPayload } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { Actor, TestApp } from './helpers/app.js'
 
-import { createActor, grant, rest, startApp } from './helpers/app.js'
+import { createActor, grant, rest, routeRequestsTo, startApp } from './helpers/app.js'
 
 type Doc = { id: number | string } & Record<string, any>
 
@@ -21,6 +20,7 @@ let adminRole: number | string
 
 /** Sends a GraphQL request through the route handler a Next.js app mounts. */
 const graphql = async (query: string, token?: string): Promise<{ data?: any; errors?: Array<{ message: string }> }> => {
+  routeRequestsTo(app.payload)
   const response = await GRAPHQL_POST(app.config)(
     new Request('http://localhost:3000/api/graphql', {
       body: JSON.stringify({ query }),
@@ -33,9 +33,6 @@ const graphql = async (query: string, token?: string): Promise<{ data?: any; err
 
 beforeAll(async () => {
   app = await startApp('api')
-  // The GraphQL handler looks its Payload instance up under the default key. Giving it
-  // one here, before any test changes a role, keeps the tests off its role cache.
-  await getPayload({ config: app.config })
   const create = (collection: string, data: object) => app.payload.create({ collection, data }) as Promise<Doc>
   teamA = await create('teams', { budget: 1, name: 'A' })
   teamB = await create('teams', { budget: 2, name: 'B' })

@@ -23,7 +23,7 @@ export const createFixture = () => {
       documents: {
         actions: ['read', 'create', 'update', 'delete'],
         // Create access below has a rule of its own for folders inside folders.
-        createScopeCheck: false,
+        scopeWriteChecks: false,
         scopedBy: { folder: ['folder', 'ancestors'], workspace: 'workspace' },
       },
       pages: ['read', 'update'],

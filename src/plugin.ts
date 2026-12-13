@@ -804,10 +804,16 @@ export const permissionsPlugin =
     }
 
     /**
-     * Deletes the grants that point at a document that is being deleted, as holder or as
-     * scope. It runs before the delete: on the SQL adapters the database clears the
-     * reference when the document goes, and the grants could not be found afterwards.
+     * Grants to delete once a document is really gone, per request and document.
+     *
+     * They are looked up before the delete, because on the SQL adapters the database
+     * clears the reference when the document goes and they could not be found
+     * afterwards. They are deleted after it, because `beforeDelete` also runs for a
+     * delete that access control then refuses (in older Payload versions before the
+     * access constraint is applied), and an attempt must not cost anybody their grants.
      */
+    const doomedGrants = new WeakMap<PayloadRequest, Map<string, DocumentID[]>>()
+
     const cleanUp = (slug: string, sides: Array<'holder' | 'scope'>) => {
       if (!grantsSlug) {
         return
@@ -816,19 +822,43 @@ export const permissionsPlugin =
         ...collection,
         hooks: {
           ...collection.hooks,
+          afterDelete: [
+            ...(collection.hooks?.afterDelete ?? []),
+            async ({ id, req }) => {
+              const grantIDs = doomedGrants.get(req)?.get(`${slug}:${String(id)}`) ?? []
+              doomedGrants.get(req)?.delete(`${slug}:${String(id)}`)
+              if (grantIDs.length > 0) {
+                await req.payload.delete({
+                  collection: grantsSlug,
+                  overrideAccess: true,
+                  req,
+                  where: { id: { in: grantIDs } },
+                })
+              }
+            },
+          ],
           beforeDelete: [
             ...(collection.hooks?.beforeDelete ?? []),
             async ({ id, req }) => {
-              await req.payload.delete({
+              const { docs } = await req.payload.find({
                 collection: grantsSlug,
+                depth: 0,
                 overrideAccess: true,
+                pagination: false,
                 req,
+                select: {},
                 where: {
                   or: sides.map((side) => ({
                     and: [{ [`${side}.relationTo`]: { equals: slug } }, { [`${side}.value`]: { equals: id } }],
                   })),
                 },
               })
+              const pending = doomedGrants.get(req) ?? new Map<string, DocumentID[]>()
+              pending.set(
+                `${slug}:${String(id)}`,
+                docs.map((doc) => doc.id),
+              )
+              doomedGrants.set(req, pending)
             },
           ],
         },
@@ -843,33 +873,66 @@ export const permissionsPlugin =
 
     for (const [slug, declaration] of perms.collections) {
       const createCapability = `${slug}:create`
-      // Create access already judges the incoming data when it was built by `perms`.
-      // This hook repeats the judgement for every create under access control, so that
-      // a collection whose create access was written by hand, or with the wrong helper,
-      // still cannot be used to put a document in a scope the user has no rights in.
-      // It is a `beforeValidate` hook because that is the stage at which Payload tells
+      const updateCapability = `${slug}:update`
+      const checksCreate = declaration.actions.includes('create')
+      const checksUpdate = declaration.actions.includes('update')
+      // Access functions built by `perms` already judge the incoming data. These hooks
+      // repeat the judgement for every write under access control, for two reasons.
+      // A collection whose access was written by hand, or with the wrong helper, must
+      // not become a way to put a document in a scope the user has no rights in. And
+      // Payload does not hand the incoming data to update access on every route in
+      // every version (a bulk update gets none in older ones), so the access function
+      // alone cannot be relied on to see a move.
+      // They are `beforeValidate` hooks because that is the stage at which Payload tells
       // a field hook whether access control is overridden.
       if (
-        declaration.createScopeCheck &&
+        declaration.scopeWriteChecks &&
         declaration.scopeFields.length > 0 &&
-        declaration.actions.includes('create')
+        (checksCreate || checksUpdate)
       ) {
         replace(slug, 'declared with scopedBy', (collection) => {
-          const copy = { ...collection, fields: structuredCloneFields(collection.fields) }
-          const anchor = findField(copy.fields, declaration.scopeFields[0].field)
-          if (!anchor) {
-            throw new Error(
-              `permissionsPlugin: "${slug}" is scoped by the field "${declaration.scopeFields[0].field}", which it does not have at its top level.`,
-            )
-          }
-          addFieldHook(anchor, 'beforeValidate', async ({ data, operation, overrideAccess, req, value }) => {
-            if (operation === 'create' && !overrideAccess) {
-              const effective = await perms.effective(req)
-              if (!perms.createAllowed(effective, createCapability, slug, data, false)) {
-                throw forbidden(messages.outsideScope({ capability: createCapability, req }))
-              }
+          const copy = { ...collection, fields: cloneFields(collection.fields) }
+          declaration.scopeFields.forEach((scopeField, index) => {
+            const field = findField(copy.fields, scopeField.field)
+            if (!field) {
+              throw new Error(
+                `permissionsPlugin: "${slug}" is scoped by the field "${scopeField.field}", which it does not have at its top level.`,
+              )
             }
-            return value
+            addFieldHook(
+              field,
+              'beforeValidate',
+              async ({ data, operation, originalDoc, overrideAccess, req, value }) => {
+                if (overrideAccess) {
+                  return value
+                }
+                // One judgement per document: only the first scope field makes it.
+                if (operation === 'create' && checksCreate && index === 0) {
+                  const effective = await perms.effective(req)
+                  if (!perms.createAllowed(effective, createCapability, slug, data, false)) {
+                    throw forbidden(messages.outsideScope({ capability: createCapability, req }))
+                  }
+                }
+                if (operation === 'update' && checksUpdate && value !== undefined) {
+                  const before = idList(originalDoc?.[scopeField.field])
+                  const added = idList(value).filter((id) => !before.includes(id))
+                  if (added.length > 0) {
+                    const effective = await perms.effective(req)
+                    const everywhere = holds(effective, updateCapability)
+                    if (
+                      !everywhere &&
+                      added.some(
+                        (id) =>
+                          !holds(effective, updateCapability, { id, collection: scopeField.collection }),
+                      )
+                    ) {
+                      throw forbidden(messages.outsideScope({ capability: updateCapability, req }))
+                    }
+                  }
+                }
+                return value
+              },
+            )
           })
           return copy
         })
@@ -1018,14 +1081,14 @@ export const permissionsPlugin =
  * Copies a field list deeply enough that adding a hook to one field does not change the
  * host's own field objects, which it may share between collections.
  */
-const structuredCloneFields = (fields: Field[]): Field[] =>
+const cloneFields = (fields: Field[]): Field[] =>
   fields.map((field) => {
     const copy = { ...field } as Field
     if ('fields' in copy && Array.isArray(copy.fields) && (copy.type === 'row' || copy.type === 'collapsible')) {
-      copy.fields = structuredCloneFields(copy.fields)
+      copy.fields = cloneFields(copy.fields)
     }
     if (copy.type === 'tabs') {
-      copy.tabs = copy.tabs.map((tab) => ({ ...tab, fields: structuredCloneFields(tab.fields) }))
+      copy.tabs = copy.tabs.map((tab) => ({ ...tab, fields: cloneFields(tab.fields) }))
     }
     return copy
   })

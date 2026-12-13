@@ -1,7 +1,7 @@
 import type { CollectionConfig, Payload, SanitizedConfig } from 'payload'
 
 import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
-import { BasePayload, buildConfig, getPayload, handleEndpoints } from 'payload'
+import { BasePayload, buildConfig, handleEndpoints } from 'payload'
 
 import type { PermissionsPluginOptions } from '../../src/index.js'
 
@@ -13,8 +13,6 @@ type ID = number | string
 
 export interface TestApp {
   config: SanitizedConfig
-  /** The key of this app's instance in Payload's cache, which the REST router looks up. */
-  key: string
   payload: Payload
   perms: Fixture['perms']
   /** A second Payload instance on the same database, as another server would be. */
@@ -23,10 +21,25 @@ export interface TestApp {
 }
 
 /**
- * Starts the dev app's model on an empty database of the selected adapter. The instance
- * comes from `getPayload` under a key of its own, so that requests sent through the REST
- * router reach this same instance and not a second one with its own copy of the roles.
+ * Makes `payload` the instance that Payload's request handlers find. They look it up in
+ * a per-process cache by config, which holds one instance (older Payload) or one per key
+ * (newer Payload), while a test file here starts several apps and needs its requests to
+ * reach the very instance whose roles it has just changed. The cache is module state of
+ * Payload with no public way to fill it, hence the two shapes handled here.
  */
+export const routeRequestsTo = (payload: Payload): void => {
+  const cache = (globalThis as { _payload?: unknown })._payload
+  const entry = { initializedCrons: false, payload, promise: null, reload: false, ws: null }
+  if (cache instanceof Map) {
+    cache.set('default', entry)
+  } else if (typeof cache === 'object' && cache !== null) {
+    Object.assign(cache, entry)
+  } else {
+    throw new Error('Payload keeps its instance cache somewhere this helper does not know.')
+  }
+}
+
+/** Starts the dev app's model on an empty database of the selected adapter. */
 export const startApp = async (
   name: string,
   overrides: {
@@ -44,19 +57,17 @@ export const startApp = async (
     // Payload otherwise spawns a detached `payload generate:types` process on every init.
     typescript: { autoGenerate: false },
   })
-  const key = `${name}-${process.pid}`
-  const payload = await getPayload({ config, key })
-  const instances: Payload[] = [payload]
-  // `BasePayload` is initialised directly for the second one, because `getPayload`
-  // would hand back the first.
+  const instances: Payload[] = []
+  // `BasePayload` is initialised directly: `getPayload` hands every caller in the
+  // process the same instance, and one test file starts several.
   const start = async () => {
     const instance = await new BasePayload().init({ config })
     instances.push(instance)
     return instance
   }
+  const payload = await start()
   return {
     config,
-    key,
     payload,
     perms: fixture.perms,
     secondInstance: start,
@@ -142,9 +153,9 @@ export const rest = async (
   path: string,
   { body, token }: { body?: unknown; token?: string } = {},
 ): Promise<{ json: any; status: number }> => {
+  routeRequestsTo(app.payload)
   const response = await handleEndpoints({
     config: app.config,
-    payloadInstanceCacheKey: app.key,
     request: new Request(`http://localhost:3000/api${path}`, {
       body: body === undefined ? undefined : JSON.stringify(body),
       headers: {

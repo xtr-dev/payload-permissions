@@ -114,6 +114,8 @@ describe('writing within a scope', () => {
     // A collaborator on pB may read and update it, and holds no delete.
     expect(refused).toContain((await rest(app, 'DELETE', `/posts/${pB.id}`, { token: collaborator.token })).status)
     expect(await exists('posts', pB)).toBe(true)
+    // A refused delete must not cost the collaborator their grant on the document.
+    expect((await app.payload.count({ collection: 'permission-grants', where: { and: [{ 'scope.relationTo': { equals: 'posts' } }, { 'scope.value': { equals: pB.id } }] } })).totalDocs).toBe(1)
     expect(await exists('posts', pNone)).toBe(true)
     expect(await exists('posts', pA)).toBe(true)
   })
@@ -140,15 +142,23 @@ describe('writing within a scope', () => {
   })
 })
 
-describe('the create hook', () => {
-  it('refuses a create outside the scope when the collection\'s own create access lets it through', async () => {
+describe('the hooks on the scope fields', () => {
+  it('refuse a create and a move outside the scope when the collection\'s own access lets them through', async () => {
     const lax = await startApp('scopes-lax', {
       // A mistake a host can make: update access on the create operation. Payload reads
       // the `Where` that a scoped holder gets from it as consent.
       collections: (collections) =>
         collections.map((collection) =>
           collection.slug === 'posts'
-            ? { ...collection, access: { ...collection.access, create: collection.access?.update } }
+            ? {
+                ...collection,
+                access: {
+                  ...collection.access,
+                  create: collection.access?.update,
+                  // And a hand-written rule that knows nothing of scopes.
+                  update: ({ req }) => Boolean(req.user),
+                },
+              }
             : collection,
         ),
     })
@@ -165,7 +175,16 @@ describe('the create hook', () => {
       const fromHook = await rest(lax, 'POST', '/posts', { body: { title: 'x' }, token: user.token })
       expect(fromHook.json.errors[0].message).toMatch(/posts:create/)
       expect((await lax.payload.count({ collection: 'posts' })).totalDocs).toBe(1)
+      const { docs } = await lax.payload.find({ collection: 'posts' })
+      for (const path of [`/posts/${docs[0].id}`, '/posts?where[id][exists]=true']) {
+        const moved = await rest(lax, 'PATCH', path, { body: { team: b.id }, token: user.token })
+        expect(JSON.stringify(moved.json)).toMatch(/posts:update/)
+      }
+      expect((await lax.payload.findByID({ id: docs[0].id, collection: 'posts', depth: 0 })).team).toEqual(a.id)
+      // Keeping the scope, or naming the one it already has, is not a move.
+      expect((await rest(lax, 'PATCH', `/posts/${docs[0].id}`, { body: { team: a.id, title: 'renamed' }, token: user.token })).status).toBe(200)
       // Server code that overrides access is not held to a scope.
+      await lax.payload.update({ id: docs[0].id, collection: 'posts', data: { team: b.id } })
       await lax.payload.create({ collection: 'posts', data: { team: b.id, title: 'system' } })
     } finally {
       await lax.stop()

@@ -65,7 +65,8 @@ describe('system roles', () => {
     // The label is not owned by code.
     expect((await rest(app, 'PATCH', `/roles/${roleID.viewer}`, { body: { label: 'Reader' }, token: admin.token })).status).toBe(200)
     // Data changed behind the application's back is put right by the next start.
-    await app.payload.db.updateOne({ id: roleID.viewer, collection: 'roles', data: { capabilities: ['posts:delete'] } })
+    // The whole document: older Payload versions write every column in this call.
+    await app.payload.db.updateOne({ id: roleID.viewer, collection: 'roles', data: { ...(await storedRole('viewer')), capabilities: ['posts:delete'] } })
     await app.config.onInit?.(app.payload)
     expect((await storedRole('viewer')).capabilities).toEqual(['posts:read'])
   })
