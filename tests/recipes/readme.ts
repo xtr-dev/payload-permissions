@@ -52,6 +52,12 @@ export const quickStart: Pick<Config, 'collections' | 'plugins'> = {
 
 // --- Checking a capability ---------------------------------------------------------
 
+export const postsWithOpenRead: CollectionConfig['access'] = {
+  ...perms.crud('posts'),
+  // Everyone may read posts, logged in or not.
+  read: () => true,
+}
+
 export const exportReport = async (req: PayloadRequest): Promise<Response> => {
   if (!(await perms.has(req, 'reports:export'))) {
     return Response.json({ message: 'Not allowed' }, { status: 403 })

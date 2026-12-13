@@ -1,4 +1,4 @@
-import type { Config } from 'payload'
+import type { Config, Plugin } from 'payload'
 
 import { workflowsPlugin } from '@xtr-dev/payload-automation/server'
 import { billingPlugin } from '@xtr-dev/payload-billing'
@@ -81,16 +81,31 @@ const oneAdminCheck = [
 ]
 
 /**
- * The same two siblings with a capability per operation instead. They have no option
- * for that, so the plugin replaces the access of the collections it is told to
- * (`enforce`), which also replaces the sibling's own rule for customers and recipients.
- * It must come after the sibling in `plugins`.
+ * A capability per operation on a collection of a sibling that has no option for it:
+ * the plugin puts `perms.crud(slug)` on the collections it is told to (`enforce`),
+ * which replaces every rule the sibling had for create, read, update, delete and
+ * readVersions. It must come after the sibling in `plugins`.
  */
-export const enforced = ['coupons', 'categories'] as const
+export const enforced = ['coupons'] as const
+
+/**
+ * For a collection that should keep the sibling's rule for one operation, which
+ * `enforce` cannot do. Writes to categories check capabilities, and reading them stays
+ * as the ecommerce plugin set it.
+ */
+const guardCategoryWrites: Plugin = (config) => ({
+  ...config,
+  collections: config.collections?.map((collection) =>
+    collection.slug === 'categories'
+      ? { ...collection, access: { ...perms.crud('categories'), read: collection.access?.read } }
+      : collection,
+  ),
+})
 
 export const plugins: NonNullable<Config['plugins']> = [
   ...perOperation,
   ...oneAdminCheck,
+  guardCategoryWrites,
   permissionsPlugin(perms, {
     enforce: enforced,
     systemRoles: [{ capabilities: ['*'], key: 'admin', protected: true }],

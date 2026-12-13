@@ -56,6 +56,26 @@ export const routeRequestsTo = (payload: Payload): void => {
   }
 }
 
+/**
+ * Waits until MongoDB has created the collections and built their indexes.
+ *
+ * The MongoDB adapter of older Payload versions returns from `init` while mongoose is
+ * still doing that in the background. A write in a transaction that meets a collection
+ * under construction does not wait for it: MongoDB aborts the transaction with
+ * `LockTimeout`. The first write of an app is the plugin's own, of the system roles when
+ * Payload starts, and the more collections an app has, such as one with versions turned
+ * on, the more likely that write is to meet one.
+ */
+const indexesBuilt = async (payload: Payload): Promise<void> => {
+  type Model = { init?: () => Promise<unknown> }
+  const db = payload.db as unknown as { collections?: Record<string, Model>; name: string; versions?: Record<string, Model> }
+  if (db.name !== 'mongoose') {
+    return
+  }
+  const models = [...Object.values(db.collections ?? {}), ...Object.values(db.versions ?? {})]
+  await Promise.all(models.map((model) => model.init?.()))
+}
+
 /** Starts the dev app's model on an empty database of the selected adapter. */
 export const startApp = async (
   name: string,
@@ -69,7 +89,18 @@ export const startApp = async (
   const config = await buildConfig({
     collections,
     db: testDatabaseAdapter({ name }),
-    plugins: [permissionsPlugin(fixture.perms, { ...fixture.pluginOptions, ...overrides.options })],
+    plugins: [
+      permissionsPlugin(fixture.perms, { ...fixture.pluginOptions, ...overrides.options }),
+      // After the plugin in the list, so that it wraps the plugin's `onInit`, which
+      // writes the system roles: the first transaction of every app.
+      (incoming) => ({
+        ...incoming,
+        onInit: async (payload) => {
+          await indexesBuilt(payload)
+          await incoming.onInit?.(payload)
+        },
+      }),
+    ],
     secret: 'test-secret-key',
     // Payload otherwise spawns a detached `payload generate:types` process on every init.
     typescript: { autoGenerate: false },

@@ -39,7 +39,7 @@ export const perms = definePermissions({
 })
 ```
 
-Declaring a collection only creates its capabilities. They guard nothing until you pass `perms.crud(slug)` to an access option or name the collection in `enforce`, as the next sections show. `perms.crud(slug)` returns access functions only for the declared actions: `categories` declares no `read` here, so reading categories stays as the ecommerce plugin set it.
+Declaring a collection only creates its capabilities. They guard nothing until you pass `perms.crud(slug)` to an access option or name the collection in `enforce`, as the next sections show. `perms.crud(slug)` returns access functions for `create`, `read`, `update`, `delete` and `readVersions`, and refuses an operation whose action is not declared to everyone except a super user. `workflow-runs` declares `read` and `delete` here, so no user creates or updates a run over the API, while the automation plugin itself still writes runs with access overridden.
 
 ## Plugins with an access option per collection
 
@@ -89,19 +89,32 @@ notificationsPlugin({
 
 ## Collections without an access option
 
-For a capability per operation on a collection whose plugin has no option for it, `enforce` sets the collection's access from the declared actions:
+For a capability per operation on a collection whose plugin has no option for it, `enforce` puts `perms.crud(slug)` on the collection:
 
 ```ts
 permissionsPlugin(perms, {
-  enforce: ['coupons', 'categories'],
+  enforce: ['coupons'],
   systemRoles: [{ capabilities: ['*'], key: 'admin', protected: true }],
 })
 ```
 
 - List `permissionsPlugin` after the plugin that adds the collection. Otherwise the config fails to build with `the collection "<slug>" (listed in enforce) is not in the config`.
-- Only the declared actions among `create`, `read`, `update` and `delete` are replaced, plus `readVersions` when `read` is declared. Other operations of the collection keep the access they had.
-- The other plugin's own rule for a replaced operation is gone. On a collection such as `orders` that would remove "a customer reads their own orders", so use `enforce` for back-office collections.
+- `create`, `read`, `update`, `delete` and `readVersions` are all replaced, whether the action is declared or not. An undeclared one is refused to everyone except a super user. Other keys of the collection's access, such as `admin` and `unlock`, keep what they had.
+- The other plugin's own rules for those operations are gone. On a collection such as `orders` that would remove "a customer reads their own orders", so use `enforce` only for collections that staff alone read and write.
 - A collection in `enforce` must be declared in `definePermissions` with at least one action.
+
+To keep the other plugin's rule for one operation, leave the collection out of `enforce` and set its access in a config function of your own, listed after that plugin. This one guards writes to the ecommerce plugin's `categories` with capabilities and leaves reading them as that plugin set it:
+
+```ts
+const guardCategoryWrites: Plugin = (config) => ({
+  ...config,
+  collections: config.collections?.map((collection) =>
+    collection.slug === 'categories'
+      ? { ...collection, access: { ...perms.crud('categories'), read: collection.access?.read } }
+      : collection,
+  ),
+})
+```
 
 ## What stays outside the plugin's reach
 

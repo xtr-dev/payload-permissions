@@ -44,6 +44,11 @@ describe('recipes for the sibling plugins', () => {
       expect(collection(slug).access.update.constructor.name, slug).toBe('AsyncFunction')
       expect(await refusesAnonymous(collection(slug).access.delete), slug).toBe(true)
     }
+    // The host's own config function guards writes to categories and keeps the ecommerce
+    // plugin's rule for reading them, which `enforce` would have replaced.
+    expect(await refusesAnonymous(collection('categories').access.create)).toBe(true)
+    expect(collection('categories').access.read).not.toBe(collection('coupons').access.read)
+    expect(collection('categories').access.read.constructor.name).not.toBe('AsyncFunction')
   })
 })
 

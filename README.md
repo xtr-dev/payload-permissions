@@ -51,7 +51,7 @@ if (await perms.has(req, 'reports:export')) {
 
 ## What to know before adopting it
 
-- **The plugin guards only what you tell it to.** A collection without `access` stays open to every logged-in user, as in any Payload application. Put `perms.crud(slug)` or your own functions on each collection, global and custom endpoint.
+- **The plugin guards only what you tell it to.** A collection without `access` stays open to every logged-in user, as in any Payload application. Put `perms.crud(slug)` or your own functions on each collection, global and custom endpoint. On a collection that has `perms.crud(slug)`, an operation whose action you did not declare is closed to everyone except a super user.
 - **Local API calls skip the checks unless you pass `overrideAccess: false`.** That is Payload's default, and the plugin keeps to it: server code that overrides access can read and write everything and can give any role to any user. The few rules that still apply to it are listed under [Guards](#guards).
 - **Visitors who can create their own account must not choose their own roles.** If you have a sign-up endpoint or a second user collection such as `customers`, read [Public sign-up](#public-sign-up) before you deploy.
 - **Group membership is yours to guard.** A grant can be held by a group, such as a team, and then counts for every member. Whoever may edit the field that says who is in a team can give themselves what the team holds. See [Groups as holders](#groups-as-holders).
@@ -213,7 +213,7 @@ A **capability** is a string that code checks. The set is fixed by `definePermis
 | `permissions:manage-roles` | Create, change and delete roles |
 | `permissions:manage-grants` | Change the `roles` and `capabilities` of users, and write scoped grants. Held in a grant, it lets its holder write grants in that one scope |
 
-Action names are free. `read`, `create`, `update` and `delete` are the ones `perms.crud` builds collection access for, and any other name, such as `publish`, is a capability you check yourself. Only the collections you list get capabilities. For a global, declare a capability under `custom` and use `perms.can` in the global's `access`.
+Action names are free. `read`, `create`, `update` and `delete` are the ones `perms.crud` checks for the operation of the same name, and any other name, such as `publish`, is a capability you check yourself. Only the collections you list get capabilities. For a global, declare a capability under `custom` and use `perms.can` in the global's `access`.
 
 A **role** is a document in the `roles` collection. Administrators edit roles in the admin panel, and a change needs no deploy. A user holds roles through the `roles` field on the user document, and can hold single capabilities next to them through the `capabilities` field. Both count everywhere.
 
@@ -229,7 +229,7 @@ Both names must be keys of `systemRoles`.
 
 | Helper | Use it for | Returns |
 |---|---|---|
-| `perms.crud(slug)` | The `access` of a collection | An access function for each of `create`, `read`, `update` and `delete` that the collection declares, and `readVersions` when it declares `read` |
+| `perms.crud(slug)` | The `access` of a collection | An access function for each of `create`, `read`, `update`, `delete` and `readVersions`. A declared action checks its capability. An action the collection does not declare is refused, see below |
 | `perms.can(capability)` | One operation, a global, a custom capability | A Payload `Access`: `true`, `false`, or a `Where` for a user who holds the capability in some scopes |
 | `perms.canField(capability)` | The `access` of a field | A Payload `FieldAccess`, which is a boolean |
 | `perms.has(ctx, capability, options?)` | Endpoints, hooks, jobs, server components | `Promise<boolean>` |
@@ -248,6 +248,20 @@ export const exportReport = async (req: PayloadRequest): Promise<Response> => {
 ```
 
 `perms.has(req, 'reports:exprt')` does not compile.
+
+`perms.crud(slug)` sets all of `create`, `read`, `update`, `delete` and `readVersions`, whatever the collection declares. An operation whose action is in the declaration checks the capability of that name, and `readVersions` checks `<slug>:read`. An operation whose action is not declared is refused for everyone except a super user: a user who holds `*` everywhere, or one the [`superAdmin`](#plugin-options) option accepts. `*` held in a grant for one scope does not open it, and neither does any role, because there is no capability to hold. Local API calls that override access are not checked, as always.
+
+Without this rule a forgotten action would fall back to Payload's default, which lets every logged-in user through. To give one operation another rule, such as Payload's default, set it after the spread:
+
+```ts
+access: {
+  ...perms.crud('posts'),
+  // Everyone may read posts, logged in or not.
+  read: () => true,
+}
+```
+
+`perms.crud` does not set `admin` or `unlock`, the two keys Payload reads on auth collections only.
 
 If you write a collection's `access` by hand instead of with `perms.crud`, two operations need their own helper:
 
@@ -288,7 +302,7 @@ export const scoped = definePermissions({
 - `documentGrants: true` allows a grant whose scope is one post. `creatorCapabilities` gives such a grant to the logged-in user who creates a post.
 - `groups` names the collections whose documents can hold a grant for their members. [Groups as holders](#groups-as-holders) explains it.
 
-Use the access helpers as before: `access: scoped.crud('posts')` on `posts`, and the same for `documents` and `teams`.
+Use the access helpers as before: `access: scoped.crud('posts')` on `posts`, and the same for `documents` and `teams`. `teams` declares only `read` and `update`, so `scoped.crud('teams')` refuses create and delete of teams to everyone except a super user. A scope or group collection that you do not declare and give `access`, such as `workspaces` here, stays open to every logged-in user.
 
 ### Rights within a team
 
@@ -586,7 +600,7 @@ Endpoints of another plugin make their own checks, and some call the Local API w
 | `firstUserRole` | `string` | none | Key of the role for the first user of the admin panel's user collection |
 | `defaultRole` | `string` | none | Key of the role for a user created without a role |
 | `userCollections` | `string[]` | `[admin.user]`, which is `['users']` unless your config sets it | The auth collections whose users can hold roles and grants. Users of other auth collections hold nothing |
-| `enforce` | `string[]` | `[]` | Declared collections whose `access` the plugin sets itself. See [docs/recipes.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/recipes.md#collections-without-an-access-option) |
+| `enforce` | `string[]` | `[]` | Declared collections on which the plugin puts `perms.crud(slug)` itself, replacing `create`, `read`, `update`, `delete` and `readVersions`. See [docs/recipes.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/recipes.md#collections-without-an-access-option) |
 | `superAdmin` | `({ user, payload, req? }) => boolean \| Promise<boolean>` | none | Users for whom it returns `true` pass every check, whatever is stored. See [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md#a-way-back-in) |
 | `grantResolvers` | `GrantResolver[]` | `[]` | Sources of grants other than the grants collection. See [docs/scopes.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#memberships-you-already-store) |
 | `grants` | `{ slug?, overrides? } \| false` | `{ slug: 'permission-grants' }` | The grants collection. `false` adds none |

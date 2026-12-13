@@ -217,7 +217,7 @@ Refusals by an access function carry Payload's own text, `You are not allowed to
 
 ## What is left to your application
 
-- Putting `access` on every collection, global and custom endpoint. The plugin changes access only on the collections named in `enforce`.
+- Putting `access` on every collection, global and custom endpoint. The plugin changes access only on the collections named in `enforce`. `perms.crud(slug)` closes the operations whose action the collection does not declare, and a collection without any `access` stays open to every logged-in user, scope and group collections included.
 - Code that calls the Local API with access overridden, including endpoints of other plugins that do so.
 - `readVersions` on collections whose access you write by hand: use `perms.canReadVersions`.
 - The field that says who is in a group. See [Who is in a group](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#who-is-in-a-group).
