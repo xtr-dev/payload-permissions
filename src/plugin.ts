@@ -261,7 +261,7 @@ export const permissionsPlugin =
     for (const key of [options.defaultRole, options.firstUserRole]) {
       if (key !== undefined && !systemRoles.has(key)) {
         throw new Error(
-          `permissionsPlugin: the role "${key}" is used as a default but is not in systemRoles, so it may not exist.`,
+          `permissionsPlugin: the role "${key}" is named in defaultRole or firstUserRole but is not in systemRoles.`,
         )
       }
     }
@@ -337,7 +337,7 @@ export const permissionsPlugin =
         options.onUnknownCapability ??
         (({ capabilities, payload, source }) =>
           payload.logger.warn(
-            `payload-permissions: ${source} holds capabilities the code does not define: ${capabilities.join(', ')}`,
+            `payload-permissions: ${source} names capabilities the code does not define: ${capabilities.join(', ')}.`,
           )),
       resolvers: (options.grantResolvers ?? []) as GrantResolver[],
       roleCacheTtlMs: options.roleCacheTtlMs ?? 5000,
@@ -486,7 +486,7 @@ export const permissionsPlugin =
         {
           name: 'key',
           type: 'text',
-          admin: { description: 'Stable identifier that code refers to.' },
+          admin: { description: 'A stable identifier that code refers to.' },
           index: true,
           required: true,
           unique: true,
@@ -529,6 +529,7 @@ export const permissionsPlugin =
           name: 'system',
           type: 'checkbox',
           access: { create: () => false, update: () => false },
+          label: 'System role',
           admin: {
             description: 'Declared in code. A system role cannot be deleted and keeps its key.',
             readOnly: true,
@@ -948,7 +949,7 @@ export const permissionsPlugin =
           admin: {
             defaultColumns: ['holder', 'scope', 'roles', 'capabilities'],
             description:
-              'What a user or group may do within one scope: a team, a workspace, a single document. Global roles are on the user.',
+              'What a user or group may do within one scope, which is one document. Roles that count everywhere are on the user.',
             group: options.admin?.group,
           },
           fields: [
@@ -963,7 +964,7 @@ export const permissionsPlugin =
             {
               name: 'scope',
               type: 'relationship',
-              admin: { description: 'Where the grant holds: the one document it is limited to.' },
+              admin: { description: 'Where the grant counts: the one document it is limited to.' },
               hooks: {
                 beforeValidate: [
                   async ({ data, operation, originalDoc, overrideAccess, req, value }) => {
@@ -1011,7 +1012,13 @@ export const permissionsPlugin =
               relationTo: scopeCollections,
               required: true,
             },
-            { name: 'roles', type: 'relationship', hasMany: true, relationTo: rolesSlug },
+            {
+              name: 'roles',
+              type: 'relationship',
+              admin: { description: 'Roles held within the scope.' },
+              hasMany: true,
+              relationTo: rolesSlug,
+            },
             {
               name: 'capabilities',
               type: 'text',

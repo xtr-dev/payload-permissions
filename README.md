@@ -8,18 +8,20 @@
   <a href="https://github.com/xtr-dev/payload-permissions/blob/main/LICENSE"><img src="https://img.shields.io/github/license/xtr-dev/payload-permissions" alt="License"></a>
 </p>
 
-A [Payload](https://payloadcms.com) 3 plugin for access control with roles that are edited in the admin panel. You list in code what can be checked, as capabilities such as `posts:update` or `reports:export`. Roles are documents that hold capabilities, and a user holds roles everywhere or, through a grant, within one team, workspace or single document.
+A [Payload](https://payloadcms.com) 3 plugin for access control with roles that are edited in the admin panel. You define in code the capabilities that can be checked, such as `posts:update` or `reports:export`. A role is a document with a list of capabilities, and a user holds roles everywhere or, through a grant, within one team, workspace or single document.
 
 It is for applications where a `role` select field on the user is no longer enough: roles have to change without a deploy, rights differ per team, or a document is shared with one person. If every user of a tenant may do the same things, [`@payloadcms/plugin-multi-tenant`](https://payloadcms.com/docs/plugins/multi-tenant) alone is simpler.
+
+**Pre-release:** the package is not on npm yet, and its options and exports can change before the first release, 0.1.0. [Quick start](#quick-start) shows how to install it from this repository.
 
 <p align="center"><img src="https://raw.githubusercontent.com/xtr-dev/payload-permissions/main/.github/assets/screenshots/role-capability-picker.png" width="820" alt="The Editor role in the Payload admin panel. Its Capabilities field holds five posts capabilities, and the open picker lists the other capabilities the code defines, starting with the wildcard and the two built-in ones."></p>
 
 The plugin adds:
 
 - A `roles` collection. A role has a key, a label and a list of capabilities.
-- A `roles` field and a `capabilities` field on your user collection, for what a user holds everywhere.
-- A `permission-grants` collection, once you declare a scope. A grant gives a user, or a group such as a team, roles and capabilities within one document: a team, a workspace or a single post.
-- Helpers that turn this data into Payload access functions. For a user who holds a capability only in some scopes, the access function returns a query constraint, so a list shows the documents of those scopes.
+- A `roles` and a `capabilities` field on your user collection, for what a user holds everywhere, and a computed `permissions` field.
+- A `permission-grants` collection, when your definition says what a grant can be limited to. A grant gives a user, or a group such as a team, roles and capabilities within one document, called the grant's scope: a team, a workspace or a single post.
+- Helpers that turn this data into Payload access functions. For a user who holds a capability only in some scopes, the access function returns a query constraint (a Payload `Where`), so a list shows the documents of those scopes.
 - `GET /api/permissions/me` and a React provider, for showing or hiding interface elements in the browser.
 
 It sets `access` on none of your collections unless you ask it to, and it has no deny rules, no inheritance between scopes and no expiry dates on grants. [Limits and caveats](#limits-and-caveats) has the full list.
@@ -33,9 +35,9 @@ export const perms = definePermissions({
 })
 
 // In a collection config: each operation checks its own capability, such as posts:update.
-access: perms.crud('posts')
+access: perms.crud('posts'),
 
-// In `plugins` of the Payload config:
+// In `plugins` of the Payload config. `*` is the wildcard: a holder passes every check.
 permissionsPlugin(perms, {
   systemRoles: [{ key: 'admin', label: 'Administrator', capabilities: ['*'], protected: true }],
   firstUserRole: 'admin',
@@ -47,15 +49,13 @@ if (await perms.has(req, 'reports:export')) {
 }
 ```
 
-**Pre-release:** the package is not on npm yet, and its options and exports can change before the first release, 0.1.0. [Quick start](#quick-start) shows how to install it from this repository today.
-
 ## What to know before adopting it
 
-- **The plugin guards only what you tell it to.** A collection without `access` stays open to every logged-in user, as in any Payload application. Put `perms.crud(slug)` or your own functions on each collection, global and custom endpoint. On a collection that has `perms.crud(slug)`, an operation whose action you did not declare is closed to everyone except a super user.
+- **The plugin guards only what you tell it to.** A collection without `access` stays open to every logged-in user, as in any Payload application. Put `perms.crud(slug)` or your own functions on each collection, global and custom endpoint. On a collection that has `perms.crud(slug)`, an operation whose action you did not declare is refused to everyone except a user who holds `*` everywhere.
 - **Local API calls skip the checks unless you pass `overrideAccess: false`.** That is Payload's default, and the plugin keeps to it: server code that overrides access can read and write everything and can give any role to any user. The few rules that still apply to it are listed under [Guards](#guards).
 - **Visitors who can create their own account must not choose their own roles.** If you have a sign-up endpoint or a second user collection such as `customers`, read [Public sign-up](#public-sign-up) before you deploy.
-- **Group membership is yours to guard.** A grant can be held by a group, such as a team, and then counts for every member. Whoever may edit the field that says who is in a team can give themselves what the team holds. See [Groups as holders](#groups-as-holders).
-- **A changed role can be honoured in its old form for up to 5 seconds** by other server instances. A change to a user's own roles or grants applies on that user's next request. See [Caching](#caching).
+- **The plugin does not guard who is in a group.** A grant can be held by a group, such as a team, and then counts for every member. Whoever may edit the field that says who is in a team can give themselves what the team holds. See [Groups as holders](#groups-as-holders).
+- **After a role changes, other servers can keep using the old version for up to 5 seconds.** A change to a user's own roles or grants applies on that user's next request. See [Caching](#caching).
 
 ## Contents
 
@@ -81,7 +81,7 @@ if (await perms.has(req, 'reports:export')) {
 
 | | |
 |---|---|
-| Payload | `^3.50.0` (peer dependency). From 3.50.0, restoring a version of a document runs the field hooks and field access of an update, which is where the plugin's write rules are. On earlier versions a restore wrote the old version unchecked, so a user could move a document into a scope where they hold nothing, or give a role back a capability. CI runs the tests on 3.50.0 and on 3.96.0 |
+| Payload | `^3.50.0` (peer dependency). 3.50.0 is the first version in which restoring a version of a document runs the field hooks of an update, and the plugin's write rules are in those hooks. CI runs the tests on 3.50.0 and on 3.96.0 |
 | `@payloadcms/ui` and React | `^3.50.0` and `^18.2.0 \|\| ^19.0.0`, both optional peer dependencies. Only the capability picker of the admin panel and the React provider use them, and a Payload application with an admin panel has both |
 | Node.js | `^18.20.2 \|\| >=20.9.0`. The package is ESM only |
 | Database | SQLite, Postgres or MongoDB, with Payload's own adapters. CI runs the test suite on all three: SQLite, Postgres 16 and MongoDB 7 as a replica set |
@@ -91,9 +91,16 @@ The plugin reads no environment variables.
 
 ## Quick start
 
-These steps add the plugin to a new Payload application made with `create-payload-app` (the blank template, on SQLite). They end with one user who is refused and then, after you give them a role, allowed.
+These steps add the plugin to a new Payload application: the blank template of `create-payload-app`, on SQLite. They end with one user who is refused and then, after you give them a role, allowed. The paths in the steps are those of that template.
 
-1. Install the package. Until the first release it is not on npm, so build a tarball from this repository and add that:
+1. Create the application, unless you have one:
+
+   ```bash
+   npx create-payload-app@latest -n your-app -t blank --db sqlite \
+     --db-connection-string file:./your-app.db --use-pnpm --no-git --no-agent
+   ```
+
+2. Install the package. Until the first release it is not on npm, so build a tarball from this repository and add that. Clone the repository next to the application, so that the two folders are siblings:
 
    ```bash
    git clone https://github.com/xtr-dev/payload-permissions.git
@@ -106,9 +113,11 @@ These steps add the plugin to a new Payload application made with `create-payloa
    pnpm add ../payload-permissions/xtr-dev-payload-permissions-0.0.0.tgz
    ```
 
+   `pnpm install` prints "Ignored build scripts: @swc/core". The build works without that script.
+
    After the first release this becomes `pnpm add @xtr-dev/payload-permissions`.
 
-2. Define the capabilities, in `src/permissions.ts`. Each collection you list gets one capability per action, named `<slug>:<action>`.
+3. In `src/permissions.ts`, define the capabilities. Each collection you list gets one capability per action, named `<slug>:<action>`.
 
    ```ts
    import { definePermissions } from '@xtr-dev/payload-permissions'
@@ -123,7 +132,7 @@ These steps add the plugin to a new Payload application made with `create-payloa
    })
    ```
 
-3. Add a collection that uses them, in `src/collections/Posts.ts`.
+4. In `src/collections/Posts.ts`, add a collection that uses them.
 
    ```ts
    import type { CollectionConfig } from 'payload'
@@ -147,7 +156,7 @@ These steps add the plugin to a new Payload application made with `create-payloa
    }
    ```
 
-4. Add the collection and the plugin to `src/payload.config.ts`.
+5. Add the collection and the plugin to `src/payload.config.ts`. The template's config already has `buildConfig` and the `Users` and `Media` collections. Add the lines that mention `Posts`, `perms` and `permissionsPlugin`:
 
    ```ts
    import { permissionsPlugin } from '@xtr-dev/payload-permissions'
@@ -161,7 +170,7 @@ These steps add the plugin to a new Payload application made with `create-payloa
      plugins: [
        permissionsPlugin(perms, {
          systemRoles: [
-           // `protected` stops anybody from taking `*` away from this role.
+           // `protected` stops anyone from taking `*` away from this role.
            { key: 'admin', label: 'Administrator', capabilities: ['*'], protected: true },
            { key: 'editor', label: 'Editor', capabilities: ['posts:read', 'posts:create', 'posts:update'] },
          ],
@@ -174,62 +183,70 @@ These steps add the plugin to a new Payload application made with `create-payloa
 
    `*` is the wildcard: a holder passes every check. The plugin creates the two roles when Payload starts, if they do not exist yet.
 
-5. Regenerate the import map and the types. The import map is needed because capability lists are edited with a picker, which is a custom component of the admin panel.
+6. Regenerate the import map and the types. The import map is needed because capability lists are edited with a picker, which is a custom component of the admin panel.
 
    ```bash
    pnpm payload generate:importmap
    pnpm payload generate:types
    ```
 
-   The plugin adds the `roles` collection and three fields on `users`. On SQLite that is the tables `roles`, `roles_texts`, `users_rels` and `users_texts`. In development the SQLite and Postgres adapters apply the change when the application starts, and MongoDB needs no migration. Where you deploy with migrations, create and run one: `pnpm payload migrate:create add_permissions`, then `pnpm payload migrate`.
+7. Update the database. The plugin adds the `roles` collection and three fields on `users`: `roles`, `capabilities` and the computed `permissions`, which is not stored. On SQLite that is the tables `roles`, `roles_texts`, `users_rels` and `users_texts`. In development the SQLite and Postgres adapters apply the change when the application starts, and MongoDB needs no migration. Where you deploy with migrations, create and run one: `pnpm payload migrate:create add_permissions`, then `pnpm payload migrate`.
 
-6. Start the application with `pnpm dev`, open `http://localhost:3000/admin` and create the first user. Because of `firstUserRole`, this user gets the Administrator role. The form also shows a **Roles** and a **Capabilities** field. You can leave them empty or fill them in: the Administrator role is added either way. The **Roles** list stays on "Loading..." on this screen, because the admin panel loads its options only for a logged-in user. The panel now has a **Roles** collection with the two roles, and every user has a **Roles** and a **Capabilities** field.
+8. Start the application with `pnpm dev`, open `http://localhost:3000/admin` and create the first user. Because of `firstUserRole`, this user gets the Administrator role. The form also shows a **Roles** and a **Capabilities** field. Leave them empty. The Administrator role is added whatever they contain, and the **Roles** list stays on "Loading..." on this screen, because the admin panel loads its options only for a logged-in user. The panel now has a **Roles** collection with the two roles, and every user has a **Roles** and a **Capabilities** field.
 
-7. In the admin panel, create a post, and create a second user, `writer@example.com`, without a role.
+9. In the admin panel, create a post, and create a second user, `writer@example.com`, without a role.
 
-8. Ask for the posts as the second user. Log in over REST and send the token from the response:
+10. Ask for the posts as the second user. Log in over REST, with the password you gave that user, and send the `token` field of the response in the second request. The commands assume the port of `pnpm dev`, 3000:
 
-   ```bash
-   curl -X POST http://localhost:3000/api/users/login \
-     -H 'Content-Type: application/json' -d '{"email":"writer@example.com","password":"..."}'
-   curl -i http://localhost:3000/api/posts -H 'Authorization: JWT <token>'
-   ```
+    ```bash
+    curl -X POST http://localhost:3000/api/users/login \
+      -H 'Content-Type: application/json' -d '{"email":"writer@example.com","password":"<password>"}'
+    curl -i http://localhost:3000/api/posts -H 'Authorization: JWT <token>'
+    ```
 
-   The answer is `403` with `You are not allowed to perform this action.`, which is Payload's text for a refused operation.
+    The answer is `403` with `You are not allowed to perform this action.`, which is Payload's text for a refused operation.
 
-9. As the first user, open the second user in the admin panel, pick **Editor** under **Roles** and save. The same `curl` now returns the post, with status `200`. The role applies from the user's next request, and they do not have to log in again.
+11. As the first user, open the second user in the admin panel, pick **Editor** under **Roles** and save. The same `curl` now returns the post, with status `200`. The role applies from the user's next request, and they do not have to log in again.
 
-   What the editor role does not contain stays refused. `DELETE /api/posts/<id>` gets `403`. A `PATCH` that sends `{ "title": "Hello again", "published": true }` changes the title and leaves `published` as it was: Payload drops a field the user may not write and reports no error. A `PATCH /api/users/<own id>` with the Administrator role in `roles` gets `403` with `You cannot grant what you do not hold yourself: *.`
+    Operations the Editor role does not cover are still refused:
 
-The second user can also open the admin panel, because Payload lets every user of the admin user collection in. [Admin panel and client-side checks](#admin-panel-and-client-side-checks) shows how to limit that with a capability.
+    | Request as the second user | Result |
+    |---|---|
+    | `DELETE /api/posts/<id>` | `403` |
+    | `PATCH /api/posts/<id>` with `{ "title": "Hello again", "published": true }` | `200`. The title changes and `published` stays as it was: Payload drops a field the user may not write and reports no error |
+    | `PATCH /api/users/<own id>` with `{ "roles": [<id of the Administrator role>] }` | `403` with `You cannot grant what you do not hold yourself: "*".` |
+
+    `roles` takes the ids of role documents, not their keys. The id of a role is in the address of its page in the admin panel, and in the answer of `GET /api/roles?where[key][equals]=admin`.
+
+The second user can also open the admin panel, because Payload lets every user of the admin panel's user collection in. [Admin panel and client-side checks](#admin-panel-and-client-side-checks) shows how to limit that with a capability.
 
 ## Capabilities and roles
 
-A **capability** is a string that code checks. The set is fixed by `definePermissions`: `<slug>:<action>` for every collection and action you list, the strings under `custom`, and three that always exist.
+A **capability** is a string that code checks. The set is fixed by `definePermissions`: `<slug>:<action>` for every collection and action you list, the strings under `custom`, and three that always exist: the wildcard and the two built-in capabilities.
 
 | Capability | What it is for |
 |---|---|
-| `*` | The wildcard. A grant that contains it passes every check within the grant's scope: everywhere when it is on a role the user holds, or within one team when it is in a grant for that team |
+| `*` | The wildcard. It passes every check where it is held: everywhere when the user holds it through the `roles` or `capabilities` field, and within one scope when it comes from a grant for that scope. A user who holds it everywhere is called a super user |
 | `permissions:manage-roles` | Create, change and delete roles |
-| `permissions:manage-grants` | Change the `roles` and `capabilities` of users, and write scoped grants. Held in a grant, it lets its holder write grants in that one scope |
+| `permissions:manage-grants` | Change the `roles` and `capabilities` of users, and write grants. Held through a grant, it lets its holder write grants in that one scope |
 
-Action names are free. `read`, `create`, `update` and `delete` are the ones `perms.crud` checks for the operation of the same name, and any other name, such as `publish`, is a capability you check yourself. Only the collections you list get capabilities. For a global, declare a capability under `custom` and use `perms.can` in the global's `access`.
+You choose the action names. `read`, `create`, `update` and `delete` are the ones `perms.crud` checks for the operation of the same name, and any other name, such as `publish`, is a capability you check yourself. Only the collections you list get capabilities. For a global, declare a capability under `custom` and use `perms.can` in the global's `access`.
 
-A **role** is a document in the `roles` collection. Administrators edit roles in the admin panel, and a change needs no deploy. A user holds roles through the `roles` field on the user document, and can hold single capabilities next to them through the `capabilities` field. Both count everywhere.
+A **role** is a document in the `roles` collection. Users who hold `permissions:manage-roles` edit roles in the admin panel, and a change needs no deploy. A user holds roles through the `roles` field on the user document. The `capabilities` field next to it gives the user capabilities outside any role, called direct capabilities. Both fields count everywhere.
 
 Three options decide which roles exist and who gets one:
 
-- `systemRoles` lists roles that must exist. They are created when Payload starts and they are missing. After that an administrator's edits are kept, a system role cannot be deleted, and its key cannot change. With `codeOwned: true`, the capabilities are written from the option on every start and cannot be edited. With `protected: true`, the role must list `*` and keeps it.
+- `systemRoles` lists roles that must exist. A role in the list that does not exist yet is created when Payload starts. After that, edits made in the admin panel are kept, a system role cannot be deleted, and its key cannot change. With `codeOwned: true`, the capabilities are written from the option every time Payload starts and cannot be edited. With `protected: true`, the role must list `*` and keeps it.
 - `firstUserRole` names the role for the user created while the admin panel's user collection is empty. That user gets it in addition to any roles picked on the create-first-user screen, so the first account is an administrator whatever the form said. The one exception is server code: a Local API call outside a request that names roles itself, such as a seed script, gets exactly those roles.
 - `defaultRole` names the role for every other user who is created without a role, in every user collection.
 
-Both names must be keys of `systemRoles`.
+`firstUserRole` and `defaultRole` must each be a key in `systemRoles`.
 
 ## Checking a capability
 
 | Helper | Use it for | Returns |
 |---|---|---|
-| `perms.crud(slug)` | The `access` of a collection | An access function for each of `create`, `read`, `update`, `delete` and `readVersions`. A declared action checks its capability. An action the collection does not declare is refused, see below |
+| `perms.crud(slug)` | The `access` of a collection | An access function for each of `create`, `read`, `update`, `delete` and `readVersions`. A declared action checks its capability. An action the collection does not declare is refused to everyone except a super user |
 | `perms.can(capability)` | One operation, a global, a custom capability | A Payload `Access`: `true`, `false`, or a `Where` for a user who holds the capability in some scopes |
 | `perms.canField(capability)` | The `access` of a field | A Payload `FieldAccess`, which is a boolean |
 | `perms.has(ctx, capability, options?)` | Endpoints, hooks, jobs, server components | `Promise<boolean>` |
@@ -247,9 +264,9 @@ export const exportReport = async (req: PayloadRequest): Promise<Response> => {
 }
 ```
 
-`perms.has(req, 'reports:exprt')` does not compile.
+A misspelled capability, such as `perms.has(req, 'reports:exprt')`, does not compile.
 
-`perms.crud(slug)` sets all of `create`, `read`, `update`, `delete` and `readVersions`, whatever the collection declares. An operation whose action is in the declaration checks the capability of that name, and `readVersions` checks `<slug>:read`. An operation whose action is not declared is refused for everyone except a super user: a user who holds `*` everywhere, or one the [`superAdmin`](#plugin-options) option accepts. `*` held in a grant for one scope does not open it, and neither does any role, because there is no capability to hold. Local API calls that override access are not checked, as always.
+`perms.crud(slug)` sets all of `create`, `read`, `update`, `delete` and `readVersions`, whatever the collection declares. An operation whose action is in the declaration checks the capability of that name, and `readVersions` checks `<slug>:read`. An operation whose action is not declared is refused for everyone except a super user: a user who holds `*` everywhere, or one for whom the [`superAdmin`](#plugin-options) option returns `true`. `*` held in a grant for one scope does not open it, and neither does any role, because there is no capability to hold. Local API calls that override access are not checked, as always.
 
 Without this rule a forgotten action would fall back to Payload's default, which lets every logged-in user through. To give one operation another rule, such as Payload's default, set it after the spread:
 
@@ -265,14 +282,16 @@ access: {
 
 If you write a collection's `access` by hand instead of with `perms.crud`, two operations need their own helper:
 
-- **Create.** Payload reads a `Where` returned from create access as permission. `perms.can('<slug>:create')` therefore returns a boolean. To guard create with another capability, use `perms.canCreate(capability)`.
+- **Create.** Payload treats a `Where` returned from create access as allowed. `perms.can('<slug>:create')` therefore returns a boolean. To guard create with another capability, use `perms.canCreate(capability)`.
 - **Versions.** Payload leaves `readVersions` open to every logged-in user unless the collection sets it. Use `perms.canReadVersions('<slug>:read')`. `perms.can` would compare version ids with document ids there.
 
 The other helpers (`adminAccess`, `hidden`, `usersWhere`, `snapshot`, `isSuperUser`) are in the [reference](https://github.com/xtr-dev/payload-permissions/blob/main/docs/reference.md#the-permissions-object).
 
 ## Scoped grants
 
-A role on the user counts everywhere. A **grant** counts in one **scope**, and a scope is always one document: a team, a workspace, or a single post. Grants are documents in the `permission-grants` collection, each with a `holder`, a `scope`, and `roles` and `capabilities`. The collection is added as soon as `definePermissions` declares a scope.
+A role on the user counts everywhere. A **grant** counts in one **scope**, and a scope is always one document: a team, a workspace, or a single post. Grants are documents in the `permission-grants` collection, each with a `holder`, a `scope`, and `roles` and `capabilities`. The collection is added when `definePermissions` has an entry under `scopes` or a collection with `documentGrants`. The definition below has both.
+
+The examples from here on use a second definition, `scoped`, in place of the quick start's `perms`. An application has one permissions object and passes it to one `permissionsPlugin` call, so in your code this is still `perms` in `src/permissions.ts`.
 
 ```ts
 export const scoped = definePermissions({
@@ -293,20 +312,68 @@ export const scoped = definePermissions({
       creatorCapabilities: ['posts:read', 'posts:update'],
     },
     teams: ['read', 'update'],
+    workspaces: ['read', 'update'],
   },
 })
 ```
 
 - `scopes` names the collections whose documents a grant can be limited to. Each gets a name, the scope type, so that code can write `{ team: id }`.
-- `scopedBy` says which relationship field puts a document in a scope. A post whose `team` field holds team 7 is in the scope "team 7". The field must be a relationship to the scope's collection alone.
+- `scopedBy` says which relationship field puts a document in a scope. A post whose `team` field is team 7 is in the scope "team 7". The field must be a relationship to the scope's collection alone.
 - `documentGrants: true` allows a grant whose scope is one post. `creatorCapabilities` gives such a grant to the logged-in user who creates a post.
 - `groups` names the collections whose documents can hold a grant for their members. [Groups as holders](#groups-as-holders) explains it.
+- A collection under `scopes` or `groups` gets capabilities only when it is also listed under `collections`, as `teams` and `workspaces` are here.
 
-Use the access helpers as before: `access: scoped.crud('posts')` on `posts`, and the same for `documents` and `teams`. `teams` declares only `read` and `update`, so `scoped.crud('teams')` refuses create and delete of teams to everyone except a super user. A scope or group collection that you do not declare and give `access`, such as `workspaces` here, stays open to every logged-in user.
+The collections use the access helpers as before:
+
+```ts
+export const Teams: CollectionConfig = {
+  slug: 'teams',
+  access: scoped.crud('teams'),
+  admin: { useAsTitle: 'name' },
+  fields: [{ name: 'name', type: 'text', required: true }],
+}
+
+export const Workspaces: CollectionConfig = {
+  slug: 'workspaces',
+  access: scoped.crud('workspaces'),
+  admin: { useAsTitle: 'name' },
+  fields: [{ name: 'name', type: 'text', required: true }],
+}
+
+export const Documents: CollectionConfig = {
+  slug: 'documents',
+  access: scoped.crud('documents'),
+  admin: { useAsTitle: 'title' },
+  fields: [
+    { name: 'title', type: 'text', required: true },
+    // The `scopedBy` field: it puts the document in a workspace.
+    { name: 'workspace', type: 'relationship', relationTo: 'workspaces' },
+  ],
+}
+
+export const TeamPosts: CollectionConfig = {
+  slug: 'posts',
+  access: scoped.crud('posts'),
+  admin: { useAsTitle: 'title' },
+  fields: [
+    { name: 'title', type: 'text', required: true },
+    // The `scopedBy` field: it puts the post in a team.
+    { name: 'team', type: 'relationship', relationTo: 'teams' },
+  ],
+}
+```
+
+`teams` and `workspaces` declare only `read` and `update`, so `scoped.crud` refuses create and delete of both to everyone except a super user. That is on purpose: deleting a team or a workspace also deletes the grants that have it as holder or scope. Declare `create` and `delete` when you want to give those operations to a role. A scope or group collection that you leave without `access` stays open to every logged-in user, like any Payload collection.
 
 ### Rights within a team
 
-This grant makes one user an editor of one team. `roles` takes ids of role documents, and `capabilities` takes strings.
+A grant is a document, and there are three ways to create one:
+
+- In the admin panel, under **Permission Grants**.
+- Over REST or GraphQL: `POST /api/permission-grants` with the `data` of the examples below as the JSON body.
+- With `payload.create` in server code, such as a seed script, a hook or an endpoint. The examples in this README do this. As everywhere in Payload, such a call is not checked unless it passes `overrideAccess: false` and a `user`.
+
+This grant makes one user an editor of one team. `roles` takes ids of role documents, and `capabilities` takes strings. Here `editorRoleID` is the id of the quick start's Editor role, which `payload.find({ collection: 'roles', where: { key: { equals: 'editor' } } })` returns.
 
 ```ts
 await payload.create({
@@ -320,21 +387,21 @@ await payload.create({
 })
 ```
 
-With that grant and the Editor role of the quick start, the user's requests behave as follows:
+With that grant, and no role on the user document, the user's requests get these results:
 
 | Request | Result |
 |---|---|
-| `GET /api/posts` | The posts whose `team` is that team. The read access returns `{ team: { in: [teamID] } }`, and Payload applies it to the query |
-| `GET /api/posts/<id>` of another team's post | `404`, as for any document a query constraint leaves out |
+| `GET /api/posts` | The posts whose `team` is that team. The read access returns the `Where` `{ team: { in: [teamID] } }`, and Payload applies it to the query |
+| `GET /api/posts/<id>` of another team's post | `404`, as for any document a `Where` leaves out |
 | `PATCH` of another team's post | `403` |
 | `POST /api/posts` with `team` set to that team | Created |
 | `POST /api/posts` without a `team`, or with another team | `403` |
-| `PATCH` that sets `team` to another team | `403`. A scoped holder cannot move a document into a scope where they do not hold the capability |
-| `GET /api/teams/<id>` of that team | The team. A grant in a scope also covers the scope document itself |
+| `PATCH` that sets `team` to another team | `403`. A user who holds a capability only in some scopes (a scoped holder) cannot move a document into a scope where they do not hold the capability |
+| `GET /api/teams/<id>` of that team | The team, because the grant contains `teams:read`. A grant in a scope also reaches the scope document itself |
 
 A user with no grant and no role gets `403` on the list.
 
-A grant reaches the documents that carry its scope in a `scopedBy` field, and the scope document itself. Nothing is inherited: a grant in an organisation does not cover the teams of that organisation or their posts. [docs/scopes.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#what-a-grant-reaches) shows how to make a grant reach further, with nested folders as the example.
+A grant reaches the documents that carry its scope in a `scopedBy` field, and the scope document itself. Nothing is inherited: a grant in an organisation does not reach the teams of that organisation or their posts. [docs/scopes.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#what-a-grant-reaches) shows how to make a grant reach further, with nested folders as the example.
 
 ### Sharing one document
 
@@ -368,7 +435,9 @@ await payload.create({
 })
 ```
 
-A group says who holds a grant, and a scope says where it counts. `teams` is both in this example: a team holds a grant on a workspace, and a user holds a grant in a team. Being a member of a team gives no rights in that team's own scope until a grant says so.
+A group says who holds a grant, and a scope says where it counts. `teams` is both in the definition above: here a team holds a grant on a workspace, and under [Rights within a team](#rights-within-a-team) a user holds a grant in a team.
+
+Being a member of a team gives no rights in that team's own scope until a grant says so. A member cannot even read the team document. To let the members of a team read it, give the team a grant on itself: `holder` and `scope` both `{ relationTo: 'teams', value: teamID }`, with `capabilities: ['teams:read']`.
 
 One of three options on the group declaration says who the members are: `userField` (a relationship field on the user that lists the user's groups), `membersField` (a relationship field on the group that lists its users) or `groupsOf` (your own function). Membership is read on every request, so a user who leaves a team loses what the team holds on their next request. [docs/scopes.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#who-is-in-a-group) compares the three.
 
@@ -390,9 +459,11 @@ One of three options on the group declaration says who the members are: `userFie
 
 ### Who may write grants
 
-Over REST, GraphQL and the Local API with `overrideAccess: false`, a user can write a grant only for a scope where they hold `permissions:manage-grants`, in that scope or everywhere. The grant may contain only what the writer holds there. The lead of a team, given `permissions:manage-grants` in a grant for that team, can therefore manage the team and nothing else. An attempt to give more gets `403` with `You cannot grant what you do not hold yourself: <capabilities>.`
+Over REST, GraphQL and the Local API with `overrideAccess: false`, a user can write a grant for a scope only when they hold `permissions:manage-grants` in that scope or everywhere. The grant may contain only what the writer holds there. A team lead who holds `permissions:manage-grants` through a grant for their team can therefore write grants for that team and for no other scope, and cannot change anyone's `roles` field. An attempt to give more gets `403` with `You cannot grant what you do not hold yourself:` and the capabilities that are missing.
 
 A user can read their own grants. Grants are deleted with their holder and with their scope document.
+
+<p align="center"><img src="https://raw.githubusercontent.com/xtr-dev/payload-permissions/main/.github/assets/screenshots/grant-edit.png" width="820" alt="A grant in the Payload admin panel: the holder is the user lead@example.com, the scope is the team Web, the role is Editor, and the capabilities are permissions:manage-grants and teams:read."></p>
 
 ### Checks with a scope
 
@@ -413,7 +484,7 @@ const editors = await payload.find({
 })
 ```
 
-`canField` judges the document being read or written. If that document lacks the scope field, for instance because the request selected other fields, a scoped holder is refused.
+`canField` looks at the document being read or written. If that document lacks its `scopedBy` field, for instance because the request selected other fields, a scoped holder is refused.
 
 If your application already stores who belongs to which team, a grant resolver reads that data and no grant documents are needed. See [Memberships you already store](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#memberships-you-already-store).
 
@@ -423,9 +494,9 @@ An access rule is often "this capability, or the document is public". Three comb
 
 ```ts
 access: {
-  // Anybody reads published posts. Holders of posts:read read the rest, within their scopes.
+  // Anyone reads published posts. Holders of posts:read read the rest, within their scopes.
   read: scoped.anyOf(() => ({ status: { equals: 'published' } }), scoped.can('posts:read')),
-  // Both must hold: the capability, and the post is not locked.
+  // Both must be true: the user holds the capability, and the post is not locked.
   update: scoped.allOf(scoped.can('posts:update'), () => ({ locked: { not_equals: true } })),
 }
 ```
@@ -440,7 +511,7 @@ They are methods of the permissions object and also exports of the package, for 
 
 ## Admin panel and client-side checks
 
-Hiding something is never a check. Each example in this section has the server-side rule next to the display rule.
+Hiding an element protects nothing: the server still has to check. Each example in this section has the server-side rule next to the display rule.
 
 ```ts
 {
@@ -455,20 +526,18 @@ Hiding something is never a check. Each example in this section has the server-s
 
 `access.admin` on the admin panel's user collection decides who may open the panel: `admin: scoped.adminAccess('posts:read', { anyScope: true })`.
 
-`hidden` works because the plugin adds a third field to the user, `permissions`. It is computed when one user document is read, is not stored, and holds the user's effective capabilities. Payload calls `admin.hidden` with only the user and expects an answer at once, so the capabilities have to be on the user document. A user can read their own `permissions` field, and holders of `permissions:manage-grants` can read anyone's.
+`hidden` reads the `permissions` field that the plugin adds to the user. The field is computed when one user document is read and is not stored. It contains the user's effective capabilities: everything the user holds through roles, the `capabilities` field and grants. Payload calls `admin.hidden` with only the user and expects an answer at once, so the capabilities have to be on the user document. A user can read their own `permissions` field, and users who hold `permissions:manage-grants` everywhere can read anyone's.
 
-<p align="center"><img src="https://raw.githubusercontent.com/xtr-dev/payload-permissions/main/.github/assets/screenshots/grant-edit.png" width="820" alt="A grant in the Payload admin panel: the holder is the user lead@example.com, the scope is the team Web, the role is Editor, and the capabilities are permissions:manage-grants and teams:read."></p>
-
-In your own React code, a server component makes the real check and passes a snapshot of the user's capabilities to the provider:
+In your own React code, a server component makes the check and passes a snapshot of the user's capabilities to the provider. The two files below are a page of the quick start's application, in `src/app/(frontend)/reports/`. `Report` stands for a component of your own.
 
 ```tsx
-// page.tsx (server component)
+// src/app/(frontend)/reports/page.tsx (server component)
 import config from '@payload-config'
 import { PermissionsProvider } from '@xtr-dev/payload-permissions/client'
 import { headers } from 'next/headers'
 import { getPayload } from 'payload'
 
-import { perms } from '../permissions'
+import { perms } from '../../../permissions'
 import { Report } from './Report'
 import { Toolbar } from './Toolbar'
 
@@ -489,15 +558,15 @@ export default async function Page() {
 ```
 
 ```tsx
-// Toolbar.tsx
+// src/app/(frontend)/reports/Toolbar.tsx
 'use client'
 
 import type { InferCapability } from '@xtr-dev/payload-permissions'
 
 import { usePermissions } from '@xtr-dev/payload-permissions/client'
 
-// A type import, so that the server code stays out of the browser bundle.
-import type { perms } from '../permissions'
+// A type import, unlike in page.tsx, so that the server code stays out of the browser bundle.
+import type { perms } from '../../../permissions'
 
 type Capability = InferCapability<typeof perms>
 
@@ -508,20 +577,20 @@ export const Toolbar = () => {
 }
 ```
 
-Without `initial`, the provider fetches `GET /api/permissions/me`, which the plugin adds, and `has` returns `false` until the answer is in. `has` in the browser takes `{ scope: { team: id } }`, `{ document: { collection, id } }` and `{ anyScope: true }`. It does not work out which scopes a document is in.
+Without `initial`, the provider fetches `GET /api/permissions/me`, which the plugin adds, and `has` returns `false` until the answer is in. `has` in the browser takes `{ scope: { team: id } }`, `{ document: { collection, id } }` and `{ anyScope: true }`. An id can be a number or a string: `7` and `'7'` name the same document. `has` does not work out which scopes a document is in.
 
 ## Guards
 
-These rules stop a user from giving themselves, or anybody else, more than they hold. They apply to REST, GraphQL and Local API calls with `overrideAccess: false`.
+These rules stop a user from giving themselves, or anyone else, more than they hold. They apply to REST, GraphQL and Local API calls with `overrideAccess: false`.
 
-- A user can change roles only with `permissions:manage-roles`, and cannot add to a role a capability they do not hold themselves.
-- The `roles` and `capabilities` fields on a user can be written only by users who hold `permissions:manage-grants` everywhere, on create as well as on update, and only with what the writer holds.
+- A user can create, change or delete a role only with `permissions:manage-roles`, and cannot add to a role a capability they do not hold themselves.
+- The `roles` and `capabilities` fields on a user can be written only by users who hold `permissions:manage-grants` everywhere, on create as well as on update, and only with what the writer holds. A user without that capability who sends more than they hold gets `403`. One who sends only what they already hold gets no error: Payload drops the two fields and saves the rest.
 - A grant can be written only as described under [Who may write grants](#who-may-write-grants).
 - A document cannot be created in, or moved into, a scope where the writer lacks the create or update capability of its collection.
 
 Taking away is not restricted in the same way: a user who may edit a role, or another user's roles, can remove a capability they do not hold themselves.
 
-Four rules also apply to server code that overrides access, because they keep the installation usable:
+Four rules also apply to server code that overrides access. The first three keep an installation from locking its administrators out, and the fourth keeps stored capabilities to the ones the code defines:
 
 - A system role cannot be deleted, and its key cannot change.
 - A role declared `protected` keeps `*`, so one edit cannot lock every administrator out.
@@ -530,7 +599,7 @@ Four rules also apply to server code that overrides access, because they keep th
 
 The rule under [Public sign-up](#public-sign-up) is a fifth: it applies to every create that carries a request without a logged-in user, whether or not access is overridden.
 
-[docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md) has every rule with its status code and message, the `superAdmin` option for getting back in when the stored roles lock everybody out, the `onChange` hook for an audit log, and how to translate the messages.
+[docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md) has every rule with its status code and message, the `superAdmin` option for getting back in when the stored roles lock everyone out, the `onChange` hook for an audit log, and how to translate the messages.
 
 ## Public sign-up
 
@@ -539,7 +608,7 @@ Read this if visitors can create their own account, in any user collection.
 > [!WARNING]
 > Never pass data from a request body into `roles` or `capabilities` of a user. Pick the fields a visitor may set (`email`, `password`) and pass only those to `payload.create`.
 
-The plugin refuses, with `403` and `Roles and capabilities cannot be set without being logged in.`, a create that arrives over REST or GraphQL without a logged-in user and carries a non-empty `roles` or `capabilities`, in every user collection except the admin panel's. That covers Payload's `first-register` route, which exists on every auth collection and creates the first account with access overridden, and your own endpoint when it calls `payload.create({ req, overrideAccess: true })`.
+The plugin refuses a create that arrives over REST or GraphQL without a logged-in user and carries a non-empty `roles` or `capabilities`. The client gets `403` with `Roles and capabilities cannot be set without being logged in.` The rule applies in every user collection except the admin panel's. It covers Payload's `first-register` route, which exists on every auth collection and creates the first account with access overridden, and your own endpoint when it calls `payload.create({ req, overrideAccess: true })`.
 
 It does not cover an endpoint that calls `payload.create` without `req`. Payload treats that as server code outside any request, and so does the plugin: whatever the endpoint puts in `roles` is stored.
 
@@ -560,7 +629,7 @@ When the role depends on the collection, set it in a hook on the server. [docs/g
 
 ## Caching
 
-Roles are kept in memory per Payload instance and reloaded when the copy is older than `roleCacheTtlMs`, 5000 by default. A role edited on one server is therefore honoured in its old form by the other servers for at most that long, plus the requests already running. `roleCacheTtlMs: 0` loads the roles on every request that makes a check.
+Each server keeps the roles in memory and reloads them when its copy is older than `roleCacheTtlMs`, 5000 milliseconds by default. After a role is edited on one server, the other servers can keep using the old version for at most that long, plus the requests already running. `roleCacheTtlMs: 0` loads the roles on every request of a logged-in user.
 
 The server that made the edit drops its copy at once. It does so before the edit is committed, so on a database with transactions another request on that server can load the old roles in that moment and keep them for one more `roleCacheTtlMs`.
 
@@ -568,7 +637,7 @@ The copy is used for checks only. Whether a user may write a role, the `roles` a
 
 Nothing else is kept between requests. A user's own roles, group memberships and grants are read per request, so revoking them takes effect on the user's next request on every server.
 
-A request that makes no check costs nothing. A request that makes checks costs one query for the user's grants, however many checks it makes, plus one query for each group type declared with `membersField`, plus the roles query when the copy has expired. A request that checks `permissions:manage-roles` or `permissions:manage-grants`, or that writes roles or grants, always makes the roles query. Without a grants collection there is no grants query.
+A request without a logged-in user adds no queries. A request with one works out the user's capabilities once, however many checks it makes: one query for the user's grants, plus one query for each group type declared with `membersField`, plus the roles query when the copy has expired. A request that logs in with a cookie, a token or an API key pays this even when it makes no check, because Payload loads the user for it and the user's `permissions` field is computed then. A request that checks `permissions:manage-roles` or `permissions:manage-grants`, or that writes roles or grants, always makes the roles query. Without a grants collection there is no grants query.
 
 ## With other plugins
 
@@ -601,28 +670,28 @@ Endpoints of another plugin make their own checks, and some call the Local API w
 | `defaultRole` | `string` | none | Key of the role for a user created without a role |
 | `userCollections` | `string[]` | `[admin.user]`, which is `['users']` unless your config sets it | The auth collections whose users can hold roles and grants. Users of other auth collections hold nothing |
 | `enforce` | `string[]` | `[]` | Declared collections on which the plugin puts `perms.crud(slug)` itself, replacing `create`, `read`, `update`, `delete` and `readVersions`. See [docs/recipes.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/recipes.md#collections-without-an-access-option) |
-| `superAdmin` | `({ user, payload, req? }) => boolean \| Promise<boolean>` | none | Users for whom it returns `true` pass every check, whatever is stored. See [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md#a-way-back-in) |
+| `superAdmin` | `({ user, payload, req? }) => boolean \| Promise<boolean>` | none | Users for whom it returns `true` pass every check, whatever is stored. See [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md#superadmin-a-way-back-in) |
 | `grantResolvers` | `GrantResolver[]` | `[]` | Sources of grants other than the grants collection. See [docs/scopes.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#memberships-you-already-store) |
 | `grants` | `{ slug?, overrides? } \| false` | `{ slug: 'permission-grants' }` | The grants collection. `false` adds none |
 | `roles` | `{ slug?, overrides? }` | `{ slug: 'roles' }` | The roles collection. `overrides` receives the collection config and returns the one to register |
 | `userFields` | `{ roles?, capabilities?, effective? }` | `roles`, `capabilities`, `permissions` | Names of the three fields added to each user collection |
-| `roleCacheTtlMs` | `number` | `5000` | See [Caching](#caching) |
+| `roleCacheTtlMs` | `number` | `5000` | How long, in milliseconds, a server keeps its copy of the roles. See [Caching](#caching) |
 | `endpoint` | `{ path? } \| false` | `{ path: '/permissions/me' }` | The endpoint the React provider reads. `false` adds none |
 | `admin` | `{ capabilityPicker?, group? }` | `{ capabilityPicker: true }` | `capabilityPicker: false` shows capability lists as plain text inputs, and no import map entry is needed. List views then show a capability list as JSON. `group` is the navigation group of the roles and grants collections |
 | `onChange` | `(event) => void \| Promise<void>` | none | Called after a role, a user's roles or capabilities, or a grant changed. See [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md#an-audit-log) |
 | `onUnknownCapability` | `({ capabilities, payload, source }) => void` | logs a warning | Called when a role, a user, a grant or a grant resolver names a capability the code does not define. `source` says which one |
 | `messages` | `Partial<PermissionMessages>` | English texts | The texts of the errors users can see. See [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md#messages) |
 
-Changing a slug, a field name or `userCollections`, and declaring the first scope, changes the database schema, so Postgres and SQLite need a new migration. Adding or removing a capability does not: capability lists are stored as text.
+Changing a slug, a field name or `userCollections` changes the database schema. So does adding a scope type, a group type or a collection with `documentGrants`: the first one adds the grants collection, and each further one adds a column to its relationships table. Postgres and SQLite then need a new migration. Adding or removing a capability changes no schema, because capability lists are stored as text.
 
 ### What the plugin adds
 
 | Added | Where | Notes |
 |---|---|---|
 | `roles` collection | Your config | Fields `key`, `label`, `description`, `capabilities`, `system`. Every logged-in user of a user collection can read keys and labels, which the role picker needs. `capabilities` is readable only with `permissions:manage-roles` or `permissions:manage-grants` |
-| `permission-grants` collection | Your config, when a scope or a `documentGrants` collection is declared | Fields `holder`, `scope`, `roles`, `capabilities` |
+| `permission-grants` collection | Your config, when a scope type or a collection with `documentGrants` is declared | Fields `holder`, `scope`, `roles`, `capabilities` |
 | `roles`, `capabilities`, `permissions` fields | Each user collection | `permissions` is computed and not stored |
-| `GET /api/permissions/me` | Your config's endpoints | The requesting user's effective capabilities. Without a login it answers `200` with empty lists |
+| `GET /api/permissions/me` | Your config's endpoints | The effective capabilities of the user who asks. Without a login it answers `200` with empty lists |
 | Hooks | The user collections, the scope and group collections, and collections with `scopedBy` or `creatorCapabilities` | The guards, the default roles, and the removal of grants with their holder or scope |
 
 [docs/reference.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/reference.md) has the options of `definePermissions`, every helper of the permissions object, the three entry points and their exports, and the snapshot format.
@@ -635,11 +704,12 @@ Changing a slug, a field name or `userCollections`, and declaring the first scop
 - **No roles for a group that count everywhere.** A grant held by a group always has a scope.
 - **No guard on group membership.** See [Groups as holders](#groups-as-holders).
 - **Trashed documents keep their grants.** Moving a user, a group or a scope document to Payload's trash runs no delete hook, so their grants stay until the document is deleted for good.
-- **A holder who may update a document may take it out of a scope**, also out of every scope, after which only users who hold the capability everywhere reach it.
-- **No push between servers when a role changes.** The bound is `roleCacheTtlMs`, see [Caching](#caching).
-- **No capabilities for collections or globals you did not list**, and no migration from an existing role field.
-- **Hooks of yours that set a scope field** run after the plugin's checks, which see the data as the client sent it. Check with `perms.has` in such a hook.
-- **`usersWhere` leaves out** users who pass only because of `superAdmin`, members of groups declared with `groupsOf` unless the group also has `membersOf`, and holders that come from a grant resolver without `holders`.
+- **A holder who may update a document may empty its `scopedBy` field.** The document is then in no scope, and only users who hold the capability everywhere reach it.
+- **No push between servers when a role changes.** The delay is at most `roleCacheTtlMs`. See [Caching](#caching).
+- **No capabilities for collections or globals you did not list.**
+- **No migration from an existing role field.** Give your users roles in a script of your own.
+- **A hook of yours that sets a `scopedBy` field after validation**, in `beforeChange` for instance, runs after the plugin's checks. Check with `perms.has` in such a hook.
+- **`usersWhere` leaves out some holders**: users who pass only because of `superAdmin`, and members and holders that only a function of yours knows. [Finding the users who hold a capability](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#finding-the-users-who-hold-a-capability) has the two functions that add them.
 - **The browser check does not evaluate documents.** `has` from `usePermissions` knows the capabilities per scope and not which scopes a document is in.
 - **The capability picker and the error texts are in English.** The error texts can be replaced through `messages`.
 
@@ -648,15 +718,17 @@ Changing a slug, a field name or `userCollections`, and declaring the first scop
 | Symptom | Cause and fix |
 |---|---|
 | The **Capabilities** field is a free-text input without the list of capabilities, and the server log has `getFromImportMap: PayloadComponent not found in importMap` | The import map lacks the picker. Run `pnpm payload generate:importmap`. To keep the text input on purpose, set `admin: { capabilityPicker: false }` |
-| `This permissions object is not in use: add permissionsPlugin(perms) to the plugins of the Payload config.` | A helper ran on a permissions object that no plugin call received. Pass the same object to `permissionsPlugin` that your collections use |
-| `permissionsPlugin: the collection "…" (…) is not in the config.` at start-up | A collection named in `definePermissions`, `userCollections` or `enforce` does not exist yet when the plugin runs. If another plugin adds it, list `permissionsPlugin` after that plugin |
+| `payload-permissions: this permissions object is not in use. Add permissionsPlugin(perms) to the plugins of the Payload config.` | A helper ran on a permissions object that no plugin call received. Pass the same object to `permissionsPlugin` that your collections use |
+| `permissionsPlugin: the collection "…" (…) is not in the config.` when the config is built | A collection named in `definePermissions`, `userCollections` or `enforce` does not exist yet when the plugin runs. If another plugin adds it, list `permissionsPlugin` after that plugin |
 | `perms.crud: "…" is not declared in definePermissions.` | Add the collection under `collections` |
 | `permissionsPlugin: the field "…" of "…" (…) must be a relationship to "…" alone.` | A `scopedBy` field, a group's `userField` or a group's `membersField` points at several collections or is not a relationship. The checks compare ids, so the field must point at one collection |
-| A user holds a role and still gets `403` | The user is in an auth collection that is not in `userCollections`, or the role's capability is no longer defined in code (the log has `payload-permissions: role "…" holds capabilities the code does not define`), or the capability is held in a scope and the check asked for everywhere |
-| A user with a grant in a team gets `403` on create | The data must name the scope: send the `scopedBy` field. The message is `You do not hold "<slug>:create" in the scope of this document.` when the collection's own access let the request through |
-| `{ payload, user }` holds nothing in a script | With more than one user collection, the user object needs its `collection` property, such as `collection: 'users'`. `req.user` and the user from `payload.auth` have it. Add it to a user document you loaded yourself |
-| `hidden` hides a collection from everybody | The user document has no `permissions` field, for example with a custom auth strategy that builds the user itself |
-| A role change shows on one server and not on another | The role cache. See [Caching](#caching) |
+| A user holds a role and still gets `403`, and is in an auth collection other than the admin panel's | Only users of the collections in `userCollections` hold anything. Add the collection to that option |
+| A user holds a role and still gets `403`, and the log has `payload-permissions: role "…" names capabilities the code does not define` | The role lists a capability that `definePermissions` no longer has. Declare it again, or remove it from the role |
+| A user holds a capability through a grant and `perms.has` returns `false` | Without options, `has` asks whether the user holds the capability everywhere. Pass `{ scope }`, `{ doc }` or `{ anyScope: true }`. See [Checks with a scope](#checks-with-a-scope) |
+| A user with a grant in a team gets `403` on create | The new document must be in a scope where the user holds `<slug>:create`: send the `scopedBy` field with that team. Without the field the message is `You can only put this document in a scope where you hold "<slug>:create".` With another team in the field it is Payload's own `You are not allowed to perform this action.` |
+| `perms.has({ payload, user }, …)` returns `false` in a script for a user who holds the capability | With more than one user collection, the user object needs its `collection` property, such as `collection: 'users'`. `req.user` and the user from `payload.auth` have it. Add it to a user document you loaded yourself |
+| `hidden` hides a collection from everyone | The user of the request has no `permissions` field. Payload's own logins put it there. A custom auth strategy that builds the user object itself has to add it: `user.permissions = await perms.snapshot({ payload, user })` |
+| A role change shows on one server and not on another | The other server still uses its copy of the roles, for at most `roleCacheTtlMs`. See [Caching](#caching) |
 | `Roles and capabilities cannot be set without being logged in.` | See [Public sign-up](#public-sign-up) |
 
 ## More documentation

@@ -11,7 +11,12 @@
     "dev/app/**/{layout,page,not-found,route}.{ts,tsx}",
     // The code blocks of the README and of the pages in docs/. Most of them are exported
     // only to be type-checked.
-    "tests/recipes/*.{ts,tsx}"
+    "tests/recipes/*.{ts,tsx}",
+    // The README's React page and its client component, as the two files they are there.
+    "tests/recipes/reports/*.tsx",
+    // The examples compiled against generated Payload types, and the config those types
+    // are generated from.
+    "tests/recipes/typed/*.ts"
   ],
   // `src` is the published code, marked with `!` so that `knip --production` looks at
   // nothing else.

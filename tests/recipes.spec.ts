@@ -5,7 +5,15 @@ import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
 import { BasePayload, buildConfig } from 'payload'
 import { describe, expect, it } from 'vitest'
 
-import { grantInTeam, quickStart, scoped, scopedConfig, sharePost, shareWorkspace } from './recipes/readme.js'
+import {
+  grantInTeam,
+  letMembersReadTheirTeam,
+  quickStart,
+  scoped,
+  scopedConfig,
+  sharePost,
+  shareWorkspace,
+} from './recipes/readme.js'
 import { enforced, perms, plugins } from './recipes/siblings.js'
 
 describe('recipes for the sibling plugins', () => {
@@ -95,6 +103,14 @@ describe('the examples of the README', () => {
       const titles = async (collection: string, user: { id: number | string }) =>
         (await payload.find({ collection, ...(await as(user)) })).docs.map((doc) => doc.title)
       expect(await titles('documents', member)).toEqual(['Welcome'])
+      // "Groups as holders": a member reads the team only after the team holds a grant on itself.
+      await expect(payload.findByID({ id: team.id, collection: 'teams', ...(await as(member)) })).rejects.toThrow(/not allowed/i)
+      await letMembersReadTheirTeam(payload, team.id)
+      expect((await payload.findByID({ id: team.id, collection: 'teams', ...(await as(member)) })).name).toBe('Web')
+      await expect(payload.findByID({ id: otherTeam.id, collection: 'teams', ...(await as(member)) })).rejects.toThrow(/not found|not allowed/i)
+      // The scoped example declares only read and update on teams and workspaces.
+      await expect(payload.create({ collection: 'workspaces', data: { name: 'Mine' }, ...(await as(member)) })).rejects.toThrow(/not allowed/i)
+      await expect(payload.delete({ id: team.id, collection: 'teams', ...(await as(lead)) })).rejects.toThrow(/not allowed/i)
       expect(await titles('posts', guest)).toEqual(['Draft'])
       await expect(titles('documents', guest)).rejects.toThrow(/not allowed/i)
       await expect(titles('posts', member)).rejects.toThrow(/not allowed/i)
@@ -104,9 +120,9 @@ describe('the examples of the README', () => {
       await expect(payload.update({ id: foreign.id, collection: 'posts', data: { title: 'x' }, ...(await as(lead)) })).rejects.toThrow(/not allowed/i)
       const created = await payload.create({ collection: 'posts', data: { team: team.id, title: 'Mine' }, ...(await as(lead)) })
       expect(created.title).toBe('Mine')
-      await expect(payload.create({ collection: 'posts', data: { title: 'Nowhere' }, ...(await as(lead)) })).rejects.toThrow(/do not hold "posts:create"/)
+      await expect(payload.create({ collection: 'posts', data: { title: 'Nowhere' }, ...(await as(lead)) })).rejects.toThrow(/where you hold "posts:create"/)
       await expect(payload.create({ collection: 'posts', data: { team: otherTeam.id, title: 'Elsewhere' }, ...(await as(lead)) })).rejects.toThrow(/not allowed/i)
-      await expect(payload.update({ id: post.id, collection: 'posts', data: { team: otherTeam.id }, ...(await as(lead)) })).rejects.toThrow(/not allowed|do not hold/i)
+      await expect(payload.update({ id: post.id, collection: 'posts', data: { team: otherTeam.id }, ...(await as(lead)) })).rejects.toThrow(/not allowed|where you hold/i)
       expect((await payload.findByID({ id: team.id, collection: 'teams', ...(await as(lead)) })).name).toBe('Web')
       expect(await scoped.has({ payload, user: (await as(guest)).user }, 'posts:read', { doc: post })).toBe(true)
       expect(await scoped.has({ payload, user: (await as(guest)).user }, 'posts:update', { doc: post })).toBe(false)

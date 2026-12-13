@@ -1,7 +1,7 @@
 {
   "name": "@xtr-dev/payload-permissions",
   "version": "0.0.0",
-  "description": "Capabilities, roles and scoped grants for Payload CMS 3: typed capability strings, roles as data, grants per team, workspace or document, and access functions that return a Where for scoped holders",
+  "description": "Access control for Payload CMS 3 with roles edited in the admin panel: capabilities defined in code, and grants per team, workspace or single document",
   "license": "MIT",
   "author": "xtr.dev",
   "repository": {
@@ -61,7 +61,7 @@
     "test:mongo": "cross-env DATABASE_ADAPTER=mongodb vitest run",
     "test:postgres": "cross-env DATABASE_ADAPTER=postgres vitest run",
     "test:pack": "pnpm build && sh scripts/verify-packed-exports.sh",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p dev/tsconfig.json"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p dev/tsconfig.json && tsc --noEmit -p tests/recipes/typed/tsconfig.json"
   },
   "devDependencies": {
     "@payloadcms/db-mongodb": "3.96.0",
@@ -69,6 +69,7 @@
     "@payloadcms/db-sqlite": "3.96.0",
     "@payloadcms/eslint-config": "3.9.0",
     "@payloadcms/next": "3.96.0",
+    "@payloadcms/plugin-multi-tenant": "3.96.0",
     "@payloadcms/richtext-lexical": "3.96.0",
     "@payloadcms/ui": "3.96.0",
     "@swc/cli": "0.6.0",

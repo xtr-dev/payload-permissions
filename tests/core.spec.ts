@@ -279,7 +279,7 @@ describe('stored capabilities the code does not define', () => {
     expect(response.status).toBe(400)
     await expect(
       app.payload.create({ collection: 'roles', data: { capabilities: ['made:up'], key: 'x', label: 'X' } }),
-    ).rejects.toThrow(/Unknown capability/)
+    ).rejects.toThrow(/The code does not define these capabilities: "made:up"\./)
   })
 })
 

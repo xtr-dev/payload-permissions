@@ -1,0 +1,11 @@
+{
+  // The examples that have to compile against generated Payload types. They are a
+  // project of their own because payload-types.ts declares the collections for every
+  // file compiled together with it.
+  "extends": "../../../tsconfig.json",
+  // Not payload.config.ts: it imports the plugin's source, which is written for any
+  // application and does not compile against one application's collection slugs.
+  "include": ["./signUp.ts", "./payload-types.ts"],
+  // Replaces the inherited exclude, which names this folder.
+  "exclude": []
+}

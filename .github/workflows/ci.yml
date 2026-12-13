@@ -98,6 +98,7 @@ jobs:
           @payloadcms/next@${{ env.MIN_PAYLOAD_VERSION }}
           @payloadcms/ui@${{ env.MIN_PAYLOAD_VERSION }}
           @payloadcms/richtext-lexical@${{ env.MIN_PAYLOAD_VERSION }}
+          @payloadcms/plugin-multi-tenant@${{ env.MIN_PAYLOAD_VERSION }}
 
       - name: ${{ matrix.task.name }}
         run: ${{ matrix.task.run }}
@@ -163,6 +164,7 @@ jobs:
           @payloadcms/next@${{ env.MIN_PAYLOAD_VERSION }}
           @payloadcms/ui@${{ env.MIN_PAYLOAD_VERSION }}
           @payloadcms/richtext-lexical@${{ env.MIN_PAYLOAD_VERSION }}
+          @payloadcms/plugin-multi-tenant@${{ env.MIN_PAYLOAD_VERSION }}
 
       - name: ${{ matrix.task.name }}
         run: pnpm test:postgres
@@ -214,6 +216,7 @@ jobs:
           @payloadcms/next@${{ env.MIN_PAYLOAD_VERSION }}
           @payloadcms/ui@${{ env.MIN_PAYLOAD_VERSION }}
           @payloadcms/richtext-lexical@${{ env.MIN_PAYLOAD_VERSION }}
+          @payloadcms/plugin-multi-tenant@${{ env.MIN_PAYLOAD_VERSION }}
 
       # Not a service container: the server has to be started with --replSet, which a
       # service's options cannot pass to the image's command. The member is registered as

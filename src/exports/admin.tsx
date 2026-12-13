@@ -21,7 +21,7 @@ export const CapabilitiesField = ({ field, options, path, readOnly }: Capabiliti
   const known = new Set(options.map((option) => option.value))
   const all = [
     ...options,
-    ...selected.filter((entry) => !known.has(entry)).map((entry) => ({ label: `${entry} (unknown)`, value: entry })),
+    ...selected.filter((entry) => !known.has(entry)).map((entry) => ({ label: `${entry} (not defined in code)`, value: entry })),
   ]
 
   return (
