@@ -13,5 +13,8 @@
     "noEmit": true,
     "target": "ES2022"
   },
-  "include": ["./src/**/*.ts", "./src/**/*.tsx", "./tests/**/*.ts", "./tests/**/*.tsx", "./vitest.config.ts"]
+  "include": ["./src/**/*.ts", "./src/**/*.tsx", "./tests/**/*.ts", "./tests/**/*.tsx", "./vitest.config.ts"],
+  // Generated types of one example application. They would apply to every file here, so
+  // tests/recipes/typed is also a project of its own, which does include them.
+  "exclude": ["./tests/recipes/typed/payload-types.ts"]
 }

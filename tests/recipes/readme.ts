@@ -4,11 +4,43 @@
  * The blocks of the pages in docs/ are in docs.ts, and the two React blocks in
  * client.tsx. When a block changes in the README, change it here too.
  */
-import type { CollectionConfig, Config, Payload, PayloadRequest } from 'payload'
+import type { CollectionConfig, Config, Field, Payload, PayloadRequest } from 'payload'
 
 import { definePermissions, permissionsPlugin } from '../../src/index.js'
 
-// --- Quick start (the example under the introduction is a shorter form of it) --------
+// --- The example under the introduction ----------------------------------------------
+
+/** The four fragments of the introduction's example, each where its comment says it goes. */
+export const introduction = () => {
+  const perms = definePermissions({
+    collections: { posts: ['read', 'create', 'update', 'delete'] },
+    custom: ['reports:export'],
+  })
+
+  const collection: Pick<CollectionConfig, 'access'> = {
+    // In a collection config: each operation checks its own capability, such as posts:update.
+    access: perms.crud('posts'),
+  }
+
+  const plugins = [
+    // In `plugins` of the Payload config. `*` is the wildcard: a holder passes every check.
+    permissionsPlugin(perms, {
+      systemRoles: [{ key: 'admin', label: 'Administrator', capabilities: ['*'], protected: true }],
+      firstUserRole: 'admin',
+    }),
+  ]
+
+  const endpoint = async (req: PayloadRequest): Promise<void> => {
+    // In an endpoint, a hook or a job. A string that is not a capability does not compile.
+    if (await perms.has(req, 'reports:export')) {
+      // ...
+    }
+  }
+
+  return { collection, endpoint, plugins }
+}
+
+// --- Quick start -------------------------------------------------------------------
 
 export const perms = definePermissions({
   collections: {
@@ -35,12 +67,17 @@ export const Posts: CollectionConfig = {
   ],
 }
 
+// Stand-ins for the two collections of the blank template, which step 5's config lists.
+const Users: CollectionConfig = { slug: 'users', auth: true, fields: [] }
+const Media: CollectionConfig = { slug: 'media', fields: [], upload: true }
+
+/** Step 5: the parts of `buildConfig({ ... })` that the step shows. */
 export const quickStart: Pick<Config, 'collections' | 'plugins'> = {
-  collections: [{ slug: 'users', auth: true, fields: [] }, Posts],
+  collections: [Users, Media, Posts],
   plugins: [
     permissionsPlugin(perms, {
       systemRoles: [
-        // `protected` stops anybody from taking `*` away from this role.
+        // `protected` stops anyone from taking `*` away from this role.
         { key: 'admin', label: 'Administrator', capabilities: ['*'], protected: true },
         { key: 'editor', label: 'Editor', capabilities: ['posts:read', 'posts:create', 'posts:update'] },
       ],
@@ -87,47 +124,65 @@ export const scoped = definePermissions({
       creatorCapabilities: ['posts:read', 'posts:update'],
     },
     teams: ['read', 'update'],
+    workspaces: ['read', 'update'],
   },
 })
 
+export const Teams: CollectionConfig = {
+  slug: 'teams',
+  access: scoped.crud('teams'),
+  admin: { useAsTitle: 'name' },
+  fields: [{ name: 'name', type: 'text', required: true }],
+}
+
+export const Workspaces: CollectionConfig = {
+  slug: 'workspaces',
+  access: scoped.crud('workspaces'),
+  admin: { useAsTitle: 'name' },
+  fields: [{ name: 'name', type: 'text', required: true }],
+}
+
+export const Documents: CollectionConfig = {
+  slug: 'documents',
+  access: scoped.crud('documents'),
+  admin: { useAsTitle: 'title' },
+  fields: [
+    { name: 'title', type: 'text', required: true },
+    // The `scopedBy` field: it puts the document in a workspace.
+    { name: 'workspace', type: 'relationship', relationTo: 'workspaces' },
+  ],
+}
+
+export const TeamPosts: CollectionConfig = {
+  slug: 'posts',
+  access: scoped.crud('posts'),
+  admin: { useAsTitle: 'title' },
+  fields: [
+    { name: 'title', type: 'text', required: true },
+    // The `scopedBy` field: it puts the post in a team.
+    { name: 'team', type: 'relationship', relationTo: 'teams' },
+  ],
+}
+
+/** Groups as holders: the membership field on the user, with access of the host's own. */
+export const teamsField: Field = {
+  name: 'teams',
+  type: 'relationship',
+  access: {
+    create: scoped.canField('permissions:manage-grants'),
+    update: scoped.canField('permissions:manage-grants'),
+  },
+  hasMany: true,
+  relationTo: 'teams',
+}
+
 export const scopedConfig: Pick<Config, 'collections' | 'plugins'> = {
   collections: [
-    {
-      slug: 'users',
-      auth: true,
-      fields: [
-        {
-          name: 'teams',
-          type: 'relationship',
-          // Whoever may write this field decides who is in a team, and so who holds
-          // what the team holds.
-          access: {
-            create: scoped.canField('permissions:manage-grants'),
-            update: scoped.canField('permissions:manage-grants'),
-          },
-          hasMany: true,
-          relationTo: 'teams',
-        },
-      ],
-    },
-    { slug: 'teams', access: scoped.crud('teams'), fields: [{ name: 'name', type: 'text' }] },
-    { slug: 'workspaces', fields: [{ name: 'name', type: 'text' }] },
-    {
-      slug: 'documents',
-      access: scoped.crud('documents'),
-      fields: [
-        { name: 'title', type: 'text' },
-        { name: 'workspace', type: 'relationship', relationTo: 'workspaces' },
-      ],
-    },
-    {
-      slug: 'posts',
-      access: scoped.crud('posts'),
-      fields: [
-        { name: 'title', type: 'text' },
-        { name: 'team', type: 'relationship', relationTo: 'teams' },
-      ],
-    },
+    { slug: 'users', auth: true, fields: [teamsField] },
+    Teams,
+    Workspaces,
+    Documents,
+    TeamPosts,
   ],
   plugins: [
     permissionsPlugin(scoped, {
@@ -166,6 +221,18 @@ export const sharePost = async (payload: Payload, userID: ID, postID: ID) => {
   })
 }
 
+/** Groups as holders: the members of a team may read the team document. */
+export const letMembersReadTheirTeam = async (payload: Payload, teamID: ID) => {
+  await payload.create({
+    collection: 'permission-grants',
+    data: {
+      capabilities: ['teams:read'],
+      holder: { relationTo: 'teams', value: teamID },
+      scope: { relationTo: 'teams', value: teamID },
+    },
+  })
+}
+
 /** Groups as holders: a workspace shared with a team. */
 export const shareWorkspace = async (payload: Payload, teamID: ID, workspaceID: ID) => {
   await payload.create({
@@ -179,38 +246,45 @@ export const shareWorkspace = async (payload: Payload, teamID: ID, workspaceID: 
 }
 
 export const checks = async (req: PayloadRequest, teamID: number | string, post: Record<string, unknown>) => {
+  const { payload, user } = req
   await scoped.has(req, 'posts:update') // everywhere
   await scoped.has(req, 'posts:update', { scope: { team: teamID } }) // everywhere, or in that team
   await scoped.has(req, 'posts:update', { doc: post }) // everywhere, or in a scope the post is in
   await scoped.has(req, 'posts:read', { anyScope: true }) // everywhere, or in any scope at all
   // Without a request: in a job, a script or a server component.
-  await scoped.has({ payload: req.payload, user: req.user }, 'posts:update')
+  await scoped.has({ payload, user }, 'posts:update')
+
   // The users to notify about a post of one team.
-  return req.payload.find({
+  const editors = await payload.find({
     collection: 'users',
-    where: await scoped.usersWhere(req.payload, 'posts:update', { scope: { team: teamID } }),
+    where: await scoped.usersWhere(payload, 'posts:update', { scope: { team: teamID } }),
   })
+  return editors
 }
 
 // --- Combining rules ---------------------------------------------------------------
 
 export const combined: CollectionConfig['access'] = {
-  // Anybody reads published posts. Holders of posts:read read the rest, within their scopes.
+  // Anyone reads published posts. Holders of posts:read read the rest, within their scopes.
   read: scoped.anyOf(() => ({ status: { equals: 'published' } }), scoped.can('posts:read')),
-  // Both must hold: the capability, and the post is not locked.
+  // Both must be true: the user holds the capability, and the post is not locked.
   update: scoped.allOf(scoped.can('posts:update'), () => ({ locked: { not_equals: true } })),
 }
 
 // --- Admin panel and client-side checks (the two React blocks are in client.tsx) -----
 
-export const adminPanel: Pick<CollectionConfig, 'access' | 'admin'> = {
+export const hiddenPosts: Pick<CollectionConfig, 'access' | 'admin' | 'slug'> = {
+  slug: 'posts',
   access: {
-    ...scoped.crud('posts'),
-    // Who may open the admin panel at all (set this on the admin user collection).
-    admin: scoped.adminAccess('posts:read', { anyScope: true }),
+    ...scoped.crud('posts'), // the check
   },
   // Hides the collection from the navigation. It does not protect anything.
   admin: { hidden: scoped.hidden('posts:read') },
+}
+
+/** `access.admin` on the admin panel's user collection decides who may open the panel. */
+export const whoMayOpenThePanel: CollectionConfig['access'] = {
+  admin: scoped.adminAccess('posts:read', { anyScope: true }),
 }
 
 // --- Public sign-up ----------------------------------------------------------------

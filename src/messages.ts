@@ -30,18 +30,25 @@ export interface PermissionMessages {
   unknownRole: (args: { ids: string[]; req?: PayloadRequest }) => string
 }
 
+/**
+ * A list of capabilities or ids as it appears in a message: each value in double quotes,
+ * so that the full stop of the sentence is not read as part of the last value.
+ */
+const quoted = (values: string[]): string => values.map((value) => `"${value}"`).join(', ')
+
 export const defaultMessages: PermissionMessages = {
   anonymousGrant: () => 'Roles and capabilities cannot be set without being logged in.',
   cannotGrant: ({ capabilities }) =>
-    `You cannot grant what you do not hold yourself: ${capabilities.join(', ')}.`,
+    `You cannot grant what you do not hold yourself: ${quoted(capabilities)}.`,
   codeOwnedRole: ({ key }) =>
-    `The capabilities of the role "${key}" are set in code and cannot be changed here.`,
+    `The capabilities of the role "${key}" are set in code and cannot be changed.`,
   invalidScope: () => 'The scope of a grant must be one document of a collection that grants can be limited to.',
   outsideScope: ({ capability }) =>
-    `You do not hold "${capability}" in the scope of this document.`,
+    `You can only put this document in a scope where you hold "${capability}".`,
   protectedRole: ({ key }) => `The role "${key}" must keep the capability "*".`,
   systemRoleDelete: ({ key }) => `The role "${key}" is a system role and cannot be deleted.`,
   systemRoleKey: ({ key }) => `The key of the system role "${key}" cannot be changed.`,
-  unknownCapability: ({ capabilities }) => `Unknown capability: ${capabilities.join(', ')}.`,
-  unknownRole: ({ ids }) => `Not the id of a role: ${ids.join(', ')}.`,
+  unknownCapability: ({ capabilities }) =>
+    `The code does not define these capabilities: ${quoted(capabilities)}.`,
+  unknownRole: ({ ids }) => `These are not ids of roles: ${quoted(ids)}.`,
 }

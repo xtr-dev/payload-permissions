@@ -1,6 +1,8 @@
 # Scopes, groups and grants
 
-This page goes deeper into scoped grants than the [README](https://github.com/xtr-dev/payload-permissions/blob/main/README.md#scoped-grants), which introduces them. A grant gives a holder (a user or a group) roles and capabilities within one scope, and a scope is one document.
+A grant gives a holder (a user or a group) roles and capabilities within one scope, and a scope is one document. The [README](https://github.com/xtr-dev/payload-permissions/blob/main/README.md#scoped-grants) introduces scoped grants, and this page has the rules in full.
+
+A user who holds a capability only through grants, and so only in some scopes, is called a scoped holder on this page.
 
 The examples use this definition, the same as in the README:
 
@@ -23,6 +25,7 @@ export const scoped = definePermissions({
       creatorCapabilities: ['posts:read', 'posts:update'],
     },
     teams: ['read', 'update'],
+    workspaces: ['read', 'update'],
   },
 })
 ```
@@ -39,55 +42,57 @@ export const scoped = definePermissions({
 
 ## How a document belongs to a scope
 
-| Declaration | A grant in scope S covers the document when |
+| Declaration | A grant in scope S reaches the document when |
 |---|---|
-| `scopedBy: { team: 'team' }` | The document's `team` field holds S. A field with many values counts when any value is S |
-| `scopedBy: { folder: ['folder', 'ancestors'] }` | Any of the listed fields holds S |
+| `scopedBy: { team: 'team' }` | The document's `team` field contains S. A field with many values counts when any value is S |
+| `scopedBy: { folder: ['folder', 'ancestors'] }` | Any of the listed fields contains S |
 | The collection is itself a scope type, as `teams` is | The document is S. There is nothing to declare |
 | `documentGrants: true` | The document is S. This is the grant for one document, such as a shared post |
 
-A `scopedBy` field must be at the top level of the collection (inside a row, a collapsible or an unnamed tab is fine) and must be a relationship to the scope's collection alone. The plugin throws when the config is built if it is not. The checks compare ids, so a field that could also hold a document of another collection would let an id of that collection count.
+A `scopedBy` field must be at the top level of the collection (inside a row, a collapsible or an unnamed tab is fine) and must be a relationship to the scope's collection alone. If it is not, the plugin throws when the config is built. The checks compare ids, so a field that could also hold a document of another collection would let an id of that collection count.
 
-A capability belongs to the collection in its name: `posts:update` is judged by the `scopedBy` of `posts`. To guard a scoped collection with a custom capability, name the collection: `perms.can('reports:export', { collection: 'posts' })`. Without the option only users who hold a custom capability everywhere pass.
+A capability belongs to the collection in its name: for `posts:update`, the `scopedBy` of `posts` decides which scopes a document is in. To guard a scoped collection with a custom capability, name the collection: `perms.can('reports:export', { collection: 'posts' })`. Without the option only users who hold the custom capability everywhere pass.
 
-Three names are taken. A scope type cannot be called `collection` or `id`, and a collection called `permissions` cannot be declared, because the two built-in capabilities use that prefix. One collection can be one scope type and one group type, not two of either.
+Three names are reserved. A scope type cannot be called `collection` or `id`, and a collection called `permissions` cannot be declared, because the two built-in capabilities use that prefix. One collection can be one scope type and one group type, not two of either.
 
 ## What a grant reaches
 
-A grant reaches the documents that carry its scope in a `scopedBy` field, and the scope document itself. Nothing is inherited, and there is no parent relation between scope types. A grant in an organisation does not cover the teams of that organisation, or the posts of those teams.
+A grant reaches the documents that carry its scope in a `scopedBy` field, and the scope document itself. Nothing is inherited, and there is no parent relation between scope types. A grant in an organisation does not reach the teams of that organisation, or the posts of those teams.
 
-To make an organisation grant cover posts, give posts an `organisation` field, declare `scopedBy: { team: 'team', organisation: 'organisation' }`, and keep the field filled, for instance from the team in a hook. A collection without the field is out of reach of every organisation grant.
+To make a grant in an organisation reach posts, give posts an `organisation` field and declare `scopedBy: { team: 'team', organisation: 'organisation' }`. The field has to be filled on every post: the plugin does not fill it. A hook of yours can, for instance one that copies the organisation from the post's team. No grant in an organisation reaches a collection without the field.
 
 `*` in a grant means every capability within that grant's scope and nothing outside it.
 
-A holder who may update a document may also empty its scope field. The document is then in no scope, and only users who hold the capability everywhere reach it.
+A holder who may update a document may also empty its `scopedBy` field. The document is then in no scope, and only users who hold the capability everywhere reach it.
 
 ## Nested folders
 
-Folders inside folders work without a parent relation when each document stores the folders above it. The dev app does this:
+Folders inside folders work without a parent relation when each document stores the folders above it. The dev app in this repository (`dev/`) does this:
 
 1. `documents` has a `folder` relationship and a second relationship with many values, `ancestors`.
 2. A field hook fills `ancestors` from the parents of `folder` on every write, and field access stops clients from writing it.
 3. The declaration is `scopedBy: { folder: ['folder', 'ancestors'] }`.
 
-A grant on a folder then covers the documents in it and in the folders below it, with one query. The cost is yours: moving a folder means rewriting `ancestors` on the documents below it.
+A grant on a folder then reaches the documents in it and in the folders below it, with one query. Moving a folder then means rewriting `ancestors` on the documents below it, and your code has to do that.
 
-Creating inside a sub-folder needs more. The create check looks at the data the client sent, and the client names only the direct folder, where the user may hold nothing. The dev app sets `scopeWriteChecks: false` on the collection and writes its own create access, which walks up from the named folder and asks `perms.has` for each one. [`dev/fixture.ts`](https://github.com/xtr-dev/payload-permissions/blob/main/dev/fixture.ts) has the collection, the hook and the access function, and `tests/sharing.spec.ts` runs them.
+The create check refuses a create inside a sub-folder when the user's grant is on a folder higher up. It looks at the data the client sent, and the client names only the direct folder, where the user holds nothing. The dev app sets `scopeWriteChecks: false` on the collection and writes its own create access, which walks up from the named folder and asks `perms.has` for each one. [`dev/fixture.ts`](https://github.com/xtr-dev/payload-permissions/blob/main/dev/fixture.ts) has the collection, the hook and the access function, and `tests/sharing.spec.ts` runs them.
 
 ## Creating and moving documents
 
-A user who holds a capability in some scopes gets a query constraint on read, update and delete. Create and the moving of a document need more, because the data decides which scope the document lands in.
+A scoped holder gets a `Where` on read, update and delete. Creating a document and moving one to another scope need a second check, because the data decides which scope the document lands in.
 
-- **Create.** A scoped holder may create a document when the data names at least one scope and they hold `<slug>:create` in every scope it names. A post without a `team` is refused, and so is a post with a team where they hold nothing. A scope does not have to come from the request body: the `defaultValue` of a scope field counts, and so does the scope of the document that `POST /api/<slug>/<id>/duplicate` copies.
-- **Update.** If the data sets a scope field, every value it adds must be a scope where the user holds `<slug>:update`. A scoped holder cannot move a document into a scope they have no rights in. Repeating a scope the document is already in adds nothing, so saving a post of your team that also has an organisation where you hold nothing works. A bulk update that names such a scope writes the documents that are in it already and leaves the others alone.
+- **Create.** A scoped holder may create a document when the data names at least one scope and they hold `<slug>:create` in every scope it names. A post without a `team` is refused, and so is a post with a team where they hold nothing. A scope does not have to come from the request body: the `defaultValue` of a `scopedBy` field counts, and so does the scope of the document that `POST /api/<slug>/<id>/duplicate` copies.
+- **Update.** If the data sets a `scopedBy` field, every value it adds must be a scope where the user holds `<slug>:update`. A scoped holder cannot move a document into a scope where they do not hold the capability. Repeating a scope the document is already in adds nothing, so saving a post of your team that also has an organisation where you hold nothing works. A bulk update that names such a scope writes the documents that are in it already and leaves the others alone.
 
-`perms.crud` and `perms.can` make these checks in the access function. The plugin also adds a hook to every `scopedBy` field that makes them again, for two reasons. A collection whose access you wrote by hand cannot become a way to put a document in a foreign scope. And Payload does not hand the incoming data to update access on every route: a bulk update on Payload 3.50.0 gets none, and a version restore never does. Restoring a version that would put the document in a scope where the user does not hold `<slug>:update` is refused by the hook. The hook refuses with `403` and `You do not hold "<capability>" in the scope of this document.` On create it is less strict than the access function: one scope where the user holds the capability is enough. It judges the document as it will be stored, with defaults filled in, which is why a create whose data names no scope is left to it.
+`perms.crud` and `perms.can` make these checks in the access function. The plugin also adds hooks to every collection with a `scopedBy` field, which make the checks again on the document itself, for two reasons. First, a collection whose access you wrote by hand cannot become a way to put a document in a scope where the user holds nothing. Second, Payload does not hand the incoming data to update access on every route: a bulk update on Payload 3.50.0 gets none, and a version restore never does. Restoring a version that would put the document in a scope where the user does not hold `<slug>:update` is refused by these hooks.
 
-Both run only for requests under access control. The access function sees the data as the client sent it, without field defaults. The hook sees the defaults too. A hook of yours that sets or changes a scope field later in the operation, in `beforeChange` for instance, has to make its own check with `perms.has`.
+The hooks refuse with `403` and `You can only put this document in a scope where you hold "<capability>".` On create they are less strict than the access function: one scope where the user holds the capability is enough. They look at the document as it will be stored, with defaults filled in, which is why the access function leaves a create whose data names no scope to them.
+
+The access function and the hooks run only when access is not overridden. The access function sees the data as the client sent it, without field defaults. The hooks see the defaults too. A hook of yours that sets or changes a `scopedBy` field later in the operation, in `beforeChange` for instance, has to make its own check with `perms.has`.
 
 `GET /api/access` reports `create` for a user who holds `<slug>:create` in at least one scope, so the admin panel shows them **Create New** and **Duplicate**.
 
-`scopeWriteChecks: false` in a collection's declaration leaves the hook out. Use it only when the collection's own access decides who may write where, as in [Nested folders](#nested-folders).
+`scopeWriteChecks: false` in a collection's declaration leaves the hooks out. Use it only when the collection's own access decides who may write where, as in [Nested folders](#nested-folders).
 
 `creatorCapabilities` gives the logged-in user who creates a document a grant on that document, in the same operation. It needs `documentGrants: true` and lists capabilities of the same collection. A document created by server code without a user gets no such grant.
 
@@ -101,15 +106,16 @@ A grant whose holder is a group gives every member of the group its roles and ca
 | `membersField` | A relationship field on the group that lists its users. It must point at one user collection | One query on the group collection |
 | `groupsOf` | Your own function, `({ user, payload, req? }) => ids`, that returns the ids of the user's groups | Whatever the function does. It is called once per request |
 
-Rules that follow from the model:
+Rules for groups:
 
 - Granting to a group needs the same as granting to a user: `permissions:manage-grants` in the grant's scope, and every capability the grant contains.
 - A grant held by a group always has a scope. A group cannot hold a role everywhere, because those roles are fields on a user document.
 - The plugin does not guard the membership field. Whoever may write it can give a user what the group holds. Put access on it that is as strict as the grants the groups hold, for example `perms.canField('permissions:manage-grants')`.
-- Being a member of a group gives no rights over the group. To let somebody manage a team, declare the collection under `scopes` as well and give them a grant in that scope.
+- Being a member of a group gives no rights over the group, not even reading its document. To let the members of a team read it, declare the collection under `scopes` as well and give the team a grant on itself, with `teams:read`. To let someone change the team or write grants for it, give them a grant in that scope.
+- A collection under `groups` gets capabilities only when it is also listed under `collections`.
 - Deleting a group deletes the grants it holds.
 - A user can read their own grants. They cannot read the grants their groups hold unless they manage grants in the scope. The capabilities still show in the user's `permissions` field and in `GET /api/permissions/me`.
-- `groupsOf` must judge the `user` it receives. When the plugin computes the `permissions` field of another user's document, `req` belongs to whoever is reading.
+- `groupsOf` must answer for the `user` it receives, and not for `req.user`. When the plugin computes the `permissions` field of another user's document, `req` belongs to whoever is reading.
 
 ## Memberships you already store
 
@@ -136,21 +142,21 @@ permissionsPlugin(scoped, {
 })
 ```
 
-`grantsFor` is called once per request, on the first check, and its result is merged with the stored grants. A grant it returns has:
+`grantsFor` is called once per request, when the user's capabilities are worked out, and its result is merged with the stored grants. Unlike a stored grant, a grant from a resolver can also count everywhere. A grant it returns has:
 
 | Property | Meaning |
 |---|---|
-| `roles` | Keys of roles. Stored grants hold role ids, a resolver names roles by key |
-| `capabilities` | Capabilities given directly |
+| `roles` | Keys of roles. Stored grants contain role ids, and a resolver names roles by key |
+| `capabilities` | Capabilities given outside any role |
 | `scope` | `{ <scope type>: id }`, or `{ collection, id }` for one document of a collection with `documentGrants`. Left out or `null`, the grant counts everywhere |
 
-A grant whose scope names an unknown scope type, or more than one, is skipped. It never becomes a grant that counts everywhere.
+A grant whose scope names an unknown scope type, or more than one, is skipped. It never becomes a grant that counts everywhere. A capability the code does not define is left out of the grant and reported through `onUnknownCapability`.
 
-With `grants: false` there is no grants collection, so `creatorCapabilities` does nothing and nobody can write a grant through the API. Leave the option out to use a resolver next to stored grants.
+With `grants: false` there is no grants collection, so `creatorCapabilities` does nothing and no one can write a grant through the API. Group declarations do nothing either: only a stored grant can have a group as its holder, so `groupsOf` is never called. Leave the option out to use a resolver next to stored grants.
 
 ## Finding the users who hold a capability
 
-`perms.usersWhere(payload, capability, options?)` returns a `Where` for a user collection. It matches the users who hold the capability through a role or directly, and with `scope` also those who hold it through a grant in that scope, as a user or as a member of a group.
+`perms.usersWhere(payload, capability, options?)` returns a `Where` for a user collection. It matches the users who hold the capability everywhere, through a role or as a direct capability, and with `scope` also those who hold it through a grant in that scope, as a user or as a member of a group.
 
 ```ts
 const editors = await payload.find({
@@ -163,4 +169,4 @@ const editors = await payload.find({
 - Users who pass only because of the `superAdmin` option are not in the result.
 - Members of a group declared with `groupsOf` are in the result only when the group also declares the inverse function, `membersOf({ groupIDs, payload, userCollection })`, which returns user ids.
 - Holders that come from a grant resolver are in the result only when the resolver implements `holders({ capabilities, roleKeys, scope, userCollection, payload })`, which returns user ids.
-- The result holds ids of the users found through grants, so do not keep it for later. Build it when you need it.
+- The result contains the ids of the users found through grants, so do not keep it for later. Build it when you need it.

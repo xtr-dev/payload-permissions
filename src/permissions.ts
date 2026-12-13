@@ -137,7 +137,7 @@ export interface Grant<TCapability extends string = string, TScope extends strin
   /** Keys of roles whose capabilities the grant includes. */
   roles?: readonly string[]
   /**
-   * Where the grant holds: `{ <scope type>: id }`, `{ collection, id }` for one document
+   * Where the grant counts: `{ <scope type>: id }`, `{ collection, id }` for one document
    * of a collection with `documentGrants`, or nothing for everywhere.
    */
   scope?: { collection: string; id: DocumentID } | { readonly [K in TScope]?: DocumentID } | null
@@ -424,7 +424,9 @@ export class Permissions<
 
     const duplicates = capabilities.filter((value, index) => capabilities.indexOf(value) !== index)
     if (duplicates.length > 0) {
-      throw new Error(`definePermissions: declared more than once: ${duplicates.join(', ')}.`)
+      throw new Error(
+        `definePermissions: these capabilities are declared more than once: ${duplicates.join(', ')}.`,
+      )
     }
     if (capabilities.includes(WILDCARD)) {
       throw new Error('definePermissions: "*" is the wildcard and cannot be declared.')
@@ -448,7 +450,7 @@ export class Permissions<
   private get bound(): PermissionsBinding {
     if (!this.binding) {
       throw new Error(
-        'This permissions object is not in use: add permissionsPlugin(perms) to the plugins of the Payload config.',
+        'payload-permissions: this permissions object is not in use. Add permissionsPlugin(perms) to the plugins of the Payload config.',
       )
     }
     return this.binding

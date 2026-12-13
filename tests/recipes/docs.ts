@@ -5,6 +5,8 @@
  */
 import type { CollectionBeforeChangeHook, CollectionConfig, Endpoint, Payload } from 'payload'
 
+import type { PermissionsSnapshot as ExportedSnapshot } from '../../src/index.js'
+
 import { permissionsPlugin } from '../../src/index.js'
 import { perms, scoped } from './readme.js'
 
@@ -40,7 +42,8 @@ export const findEditors = async (payload: Payload, teamID: number | string) => 
 }
 
 // --- docs/guards.md: Public sign-up ------------------------------------------------
-// The `defaultRole` block is `signUpWithDefaultRole` in readme.ts.
+// The `defaultRole` block is `signUpWithDefaultRole` in readme.ts. The three blocks below
+// are also compiled against generated Payload types, in typed/signUp.ts.
 
 /** Gives every account that signs up by itself the customer role, whatever the request said. */
 export const giveCustomerRole: CollectionBeforeChangeHook = async ({ data, operation, req }) => {
@@ -61,7 +64,10 @@ export const giveCustomerRole: CollectionBeforeChangeHook = async ({ data, opera
 
 export const signUp: Endpoint = {
   handler: async (req) => {
-    const body = (await req.json?.()) as { email?: string; password?: string }
+    const body = (await req.json?.()) as { email?: unknown; password?: unknown }
+    if (typeof body.email !== 'string' || typeof body.password !== 'string') {
+      return Response.json({ message: 'Send an email and a password.' }, { status: 400 })
+    }
     const customer = await req.payload.create({
       collection: 'customers',
       // Only the fields a visitor may choose. Never spread the request body in here.
@@ -83,7 +89,7 @@ export const Customers: CollectionConfig = {
   hooks: { beforeChange: [giveCustomerRole] },
 }
 
-// --- docs/guards.md: A way back in -------------------------------------------------
+// --- docs/guards.md: `superAdmin`: a way back in -----------------------------------
 
 export const withSuperAdmin = permissionsPlugin(perms, {
   superAdmin: ({ user }) => user.email === process.env.ROOT_EMAIL,
@@ -108,6 +114,30 @@ export const withMessages = permissionsPlugin(perms, {
     cannotGrant: ({ capabilities, req }) =>
       req?.i18n.language === 'nl'
         ? `Je kunt niet geven wat je zelf niet hebt: ${capabilities.join(', ')}.`
-        : `You cannot grant what you do not hold yourself: ${capabilities.join(', ')}.`,
+        : `You cannot give what you do not hold: ${capabilities.join(', ')}.`,
   },
 })
+
+// --- docs/reference.md: The snapshot and the endpoint ------------------------------
+
+/**
+ * The interface as docs/reference.md prints it, with a function in each direction that
+ * compiles only while it and the exported type accept the same values.
+ */
+export const snapshotAsDocumented = () => {
+  interface PermissionsSnapshot {
+    /** Capabilities held everywhere. A super user has `['*']` here. */
+    global: string[]
+    /** Collection slug of the scope document, then its id, then the capabilities held there. */
+    scopes: Record<string, Record<string, string[]>>
+    /** Scope type name to collection slug, so that `{ team: id }` can be looked up in `scopes`. */
+    scopeTypes: Record<string, string>
+    /** True when the user holds the wildcard everywhere or the `superAdmin` option says so. */
+    superUser: boolean
+    /** The user the snapshot is for, or `null` when no one is logged in. */
+    user: { collection: string; id: number | string } | null
+  }
+  const toExported = (snapshot: PermissionsSnapshot): ExportedSnapshot => snapshot
+  const toDocumented = (snapshot: ExportedSnapshot): PermissionsSnapshot => snapshot
+  return { toDocumented, toExported }
+}

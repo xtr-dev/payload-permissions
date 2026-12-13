@@ -41,7 +41,8 @@ export const perms = definePermissions({
 
 /** Siblings that take an access function per operation: pass `perms.crud(slug)`. */
 const perOperation = [
-  // The plugin keeps its own locks on read-only workflows and combines them with these.
+  // @xtr-dev/payload-automation. It keeps its own locks on read-only workflows and combines
+  // them with these.
   workflowsPlugin({
     access: {
       'automation-steps': perms.crud('automation-steps'),
@@ -51,6 +52,7 @@ const perOperation = [
     },
     runAs: { allowSystem: ({ req }) => perms.has(req, 'workflows:run-as-system') },
   }),
+  // @xtr-dev/payload-billing
   billingPlugin({
     collections: {
       invoices: { access: perms.crud('invoices') },
@@ -58,12 +60,14 @@ const perOperation = [
       refunds: { access: perms.crud('refunds') },
     },
   }),
+  // @xtr-dev/payload-mailing
   mailingPlugin({
     collections: {
       emails: { access: perms.crud('emails') },
       templates: { access: perms.crud('email-templates') },
     },
   }),
+  // @xtr-dev/payload-feature-flags
   payloadFeatureFlags({ collectionOverrides: { access: perms.crud('feature-flags') } }),
 ]
 
@@ -85,6 +89,9 @@ const oneAdminCheck = [
  * the plugin puts `perms.crud(slug)` on the collections it is told to (`enforce`),
  * which replaces every rule the sibling had for create, read, update, delete and
  * readVersions. It must come after the sibling in `plugins`.
+ *
+ * This is the list the `enforce` option below names, for the test that looks at the access
+ * of those collections.
  */
 export const enforced = ['coupons'] as const
 
@@ -107,7 +114,7 @@ export const plugins: NonNullable<Config['plugins']> = [
   ...oneAdminCheck,
   guardCategoryWrites,
   permissionsPlugin(perms, {
-    enforce: enforced,
+    enforce: ['coupons'],
     systemRoles: [{ capabilities: ['*'], key: 'admin', protected: true }],
   }),
 ]

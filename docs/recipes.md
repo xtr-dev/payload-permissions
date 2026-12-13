@@ -1,6 +1,8 @@
 # Recipes: using the plugin with other plugins
 
-How to put capabilities on collections that another plugin adds. The examples assume a permissions object named `perms`, made with `definePermissions` as in the [README](https://github.com/xtr-dev/payload-permissions/blob/main/README.md#quick-start).
+This page shows how to guard collections that another plugin adds. The examples assume a permissions object named `perms`, made with `definePermissions` as in the [README](https://github.com/xtr-dev/payload-permissions/blob/main/README.md#quick-start).
+
+The six calls of xtr.dev plugins on this page are compiled against the published packages and built into one config by `tests/recipes.spec.ts`. The versions are in the `devDependencies` of [`package.json`](https://github.com/xtr-dev/payload-permissions/blob/main/package.json).
 
 ## Contents
 
@@ -13,7 +15,7 @@ How to put capabilities on collections that another plugin adds. The examples as
 
 ## Declare the collections first
 
-Nothing is generated from another plugin. List every collection you want capabilities for, with the actions to guard, by the slug the other plugin gives it:
+The plugin does not read another plugin's collections. List every collection you want capabilities for, with the actions to guard, by the slug the other plugin gives it:
 
 ```ts
 export const perms = definePermissions({
@@ -46,7 +48,8 @@ Declaring a collection only creates its capabilities. They guard nothing until y
 Four of the xtr.dev plugins take an access function per operation. Pass `perms.crud(slug)`:
 
 ```ts
-// @xtr-dev/payload-automation. It keeps its own locks on read-only workflows and combines them with these.
+// @xtr-dev/payload-automation. It keeps its own locks on read-only workflows and combines
+// them with these.
 workflowsPlugin({
   access: {
     'automation-steps': perms.crud('automation-steps'),
@@ -87,6 +90,8 @@ notificationsPlugin({
 }),
 ```
 
+Adding a plugin with collections of its own changes the database schema, like any new collection. In one trial, adding `@xtr-dev/payload-notifications` 0.4.2 to an application that already had a SQLite development database made the start fail with `no such column: notifications_id`. Deleting the development database got past it, and the cause was not found. The same database took a change to this plugin's `userCollections` without an error.
+
 ## Collections without an access option
 
 For a capability per operation on a collection whose plugin has no option for it, `enforce` puts `perms.crud(slug)` on the collection:
@@ -121,16 +126,57 @@ const guardCategoryWrites: Plugin = (config) => ({
 - Endpoints of another plugin make their own checks, and some call the Local API with access overridden.
 - Field access that another plugin sets on its own fields stays as that plugin wrote it.
 
-The six plugin calls on this page are compiled against the published packages and built into one config by `tests/recipes.spec.ts`. The versions are in the `devDependencies` of [`package.json`](https://github.com/xtr-dev/payload-permissions/blob/main/package.json).
-
 ## With `@payloadcms/plugin-multi-tenant`
 
-The two plugins answer different questions. Multi-tenant decides which tenant's data a user may touch at all, and this plugin decides what they may do.
+Multi-tenant decides which tenant's data a user may touch at all, and this plugin decides what they may do there. Used together, a user needs both: to be a member of the tenant, and to hold the capability.
 
-- Write collection access with `perms.crud(slug)`. Multi-tenant wraps the access functions a collection already has and adds its tenant constraint, so both apply. If you use `enforce`, list this plugin before multi-tenant in `plugins`, so that the wrapper sees the access this plugin set.
-- For roles per tenant, declare `scopes: { tenant: { collection: 'tenants' } }` and `scopedBy: { tenant: 'tenant' }` on the tenant's collections. Then either store grants in the grants collection, or add a `roles` field to each row of multi-tenant's `tenants` array on the user and read it in a [grant resolver](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#memberships-you-already-store).
-- Multi-tenant's `userHasAccessToAllTenants` option is synchronous and receives only the user. `(user) => perms.userIsSuperUser(user)` fits it: it reads the `permissions` field the plugin puts on the user of every request, whether it came with a cookie, a token or an API key.
+```ts
+export const perms = definePermissions({
+  scopes: { tenant: { collection: 'tenants' } },
+  collections: {
+    // `tenant` is the field that the multi-tenant plugin adds to the collection.
+    pages: { actions: ['read', 'create', 'update', 'delete'], scopedBy: { tenant: 'tenant' } },
+  },
+})
 
-Choose multi-tenant alone when every user of a tenant may do the same things. Choose this plugin alone when scopes are not tenants (teams, projects, single documents) or a document belongs to several. Use both when you need tenant isolation with its tenant selector in the admin panel, and different rights per user inside a tenant.
+export const Pages: CollectionConfig = {
+  slug: 'pages',
+  // Multi-tenant wraps these functions, so its tenant rule and the capability both apply.
+  access: perms.crud('pages'),
+  fields: [{ name: 'title', type: 'text' }],
+}
 
-This combination was worked out by reading version 3.96.0 of `@payloadcms/plugin-multi-tenant`. No test in this repository runs the two plugins together.
+// `plugins` of the Payload config.
+export const tenantPlugins: Plugin[] = [
+  // First, because it adds the `tenant` field that `scopedBy` names.
+  multiTenantPlugin({
+    collections: { pages: {} },
+    userHasAccessToAllTenants: (user) => perms.userIsSuperUser(user),
+  }),
+  permissionsPlugin(perms, {
+    systemRoles: [
+      { capabilities: ['*'], key: 'admin', protected: true },
+      { capabilities: ['pages:read'], key: 'reader' },
+    ],
+  }),
+]
+```
+
+With this config:
+
+| User | Reads |
+|---|---|
+| Member of tenant One, with a grant for `pages:read` in tenant One | The pages of One |
+| Member of tenant One, with a grant for `pages:read` in tenant Two | Nothing |
+| Member of tenant One, without `pages:read` | `403` |
+| Member of tenant One, with the `reader` role on the user document | The pages of One. A role that counts everywhere still stops at the tenants the user is a member of |
+| Holder of `*` everywhere, member of no tenant | The pages of every tenant |
+
+- **List multi-tenant before this plugin.** It adds the `tenant` field, and this plugin checks while the config is built that every `scopedBy` field exists. In the other order the config fails with `permissionsPlugin: "pages" has no field "tenant" at its top level (scopedBy tenant).`
+- **Put `perms.crud(slug)` in the collection's own `access`, and keep tenant collections out of `enforce`.** Multi-tenant wraps the access functions a collection has when it runs. `enforce` replaces them afterwards, wrapper included, and the tenant rule is gone: a member of One with `pages:read` everywhere then reads the pages of Two as well.
+- **Roles per tenant** are grants with the tenant as scope, as in the table. Store them in the grants collection, or add a `roles` field to each row of multi-tenant's `tenants` array on the user and read it in a [grant resolver](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#memberships-you-already-store).
+- **`userHasAccessToAllTenants`** is synchronous and receives only the user. `(user) => perms.userIsSuperUser(user)` fits it: it reads the `permissions` field that the plugin puts on the user of every request, whether the user logged in with a cookie, a token or an API key.
+
+Choose multi-tenant alone when every user of a tenant may do the same things. Choose this plugin alone when scopes are not tenants (teams, projects, single documents) or a document belongs to several scopes. Use both when you need tenant isolation with its tenant selector in the admin panel, and different rights per user inside a tenant.
+
+`tests/multiTenant.spec.ts` runs this config, the table and the two failures above, with `@payloadcms/plugin-multi-tenant` 3.96.0 and 3.50.0. It does not cover the tenant selector in the admin panel, a custom tenant field, or a grant resolver over the `tenants` array.

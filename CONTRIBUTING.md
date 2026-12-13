@@ -7,7 +7,7 @@ pnpm install
 pnpm dev   # the dev app on http://localhost:3000, with a SQLite file in dev/
 ```
 
-The dev app seeds itself on first start. `dev/seed.ts` lists the accounts; all have the password `test`. After changing a custom admin component, run `pnpm dev:generate-importmap`.
+The dev app seeds itself on first start. `dev/seed.ts` lists the accounts, and all have the password `test`. After changing a custom admin component, run `pnpm dev:generate-importmap`.
 
 ## Checks
 
@@ -36,7 +36,7 @@ The MongoDB URL needs `replicaSet`: without it Payload's adapter turns transacti
 
 ## What a change to access logic needs
 
-- A test that shows the refusal, next to the one that shows the permission. Most tests in `tests/` come in such pairs.
+- A test that shows the refusal, next to the one that shows the same request allowed. Most tests in `tests/` come in such pairs.
 - The same behaviour through REST or GraphQL when the change touches a hook or field access (`tests/api.spec.ts`).
 - An update of `docs/guards.md`, which lists every rule with its status code and message, and of `docs/DESIGN.md` when a rule in its tables changes.
 
@@ -44,10 +44,20 @@ The MongoDB URL needs `replicaSet`: without it Payload's adapter turns transacti
 
 The README is also the page on npmjs.com and on the manual site, so it links to files in this repository with absolute URLs (`https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md`). The pages in `docs/` are for users of the plugin, except `docs/DESIGN.md`, which is for maintainers and reviewers.
 
-Every TypeScript code block in the README and in `docs/` has a copy in `tests/recipes/` that `pnpm typecheck` compiles: `readme.ts` and `client.tsx` for the README, `docs.ts` for `docs/scopes.md` and `docs/guards.md`, and `siblings.ts` for `docs/recipes.md`. `tests/recipes.spec.ts` and `tests/signup.spec.ts` run most of them. Change a block and its copy together.
+Every TypeScript code block in the README and in `docs/` has a copy in `tests/recipes/` that `pnpm typecheck` compiles. Change a block and its copy together: `tests/docBlocks.spec.ts` fails when a line of a block is in none of the copies.
+
+| Copy in `tests/recipes/` | Blocks of |
+|---|---|
+| `readme.ts`, `reports/page.tsx`, `reports/Toolbar.tsx` | `README.md` |
+| `docs.ts` | `docs/scopes.md`, `docs/guards.md` and the interface in `docs/reference.md` |
+| `siblings.ts`, `multiTenant.ts` | `docs/recipes.md` |
+| `design.ts` | `docs/DESIGN.md` |
+| `typed/signUp.ts` | The sign-up blocks of `docs/guards.md` once more, compiled against the generated types in `typed/payload-types.ts` |
+
+`tests/recipes.spec.ts`, `tests/signup.spec.ts` and `tests/multiTenant.spec.ts` run most of the copies.
 
 The screenshots in `.github/assets/screenshots/` are taken from the dev app at 1280 pixels wide with a device scale factor of 2.
 
 ## Pull requests and releases
 
-Give a pull request a conventional-commit title (`fix: …`, `feat: …`, `docs: …`) and do not change the version in `package.json`. Releases are cut with the manual "Release" workflow, which derives the version and `CHANGELOG.md` from the titles of merged pull requests.
+Give a pull request a conventional-commit title (`fix: …`, `feat: …`, `docs: …`) and do not change the version in `package.json`. Pull requests are squash-merged, so the title becomes the commit message on `main`. Releases are cut with the manual "Release" workflow, which derives the version and `CHANGELOG.md` from the conventional commits on `main` since the last tag.
