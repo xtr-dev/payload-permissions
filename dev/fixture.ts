@@ -1,4 +1,4 @@
-import type { CollectionConfig } from 'payload'
+import type { Access, CollectionConfig, PayloadRequest } from 'payload'
 
 import type { PermissionsPluginOptions } from '../src/index.js'
 
@@ -22,6 +22,8 @@ export const createFixture = () => {
     collections: {
       documents: {
         actions: ['read', 'create', 'update', 'delete'],
+        // Create access below has a rule of its own for folders inside folders.
+        createScopeCheck: false,
         scopedBy: { folder: ['folder', 'ancestors'], workspace: 'workspace' },
       },
       pages: ['read', 'update'],
@@ -42,6 +44,56 @@ export const createFixture = () => {
       workspace: { collection: 'workspaces' },
     },
   })
+
+  /** The id of a relationship value, whether it was read as an id or as a document. */
+  const idOf = (value: unknown): number | string | undefined => {
+    const id = typeof value === 'object' && value !== null ? (value as { id?: unknown }).id : value
+    return typeof id === 'string' || typeof id === 'number' ? id : undefined
+  }
+
+  /** The folders above this one, nearest first. */
+  const foldersAbove = async (req: PayloadRequest, folder: unknown): Promise<Array<number | string>> => {
+    const above: Array<number | string> = []
+    let current = idOf(folder)
+    // The depth limit ends the walk if folders were ever made to form a loop.
+    for (let depth = 0; current !== undefined && depth < 20; depth++) {
+      const found = await req.payload.findByID({
+        id: current,
+        collection: 'folders',
+        depth: 0,
+        disableErrors: true,
+        req,
+      })
+      current = idOf(found?.parent)
+      if (current !== undefined) {
+        above.push(current)
+      }
+    }
+    return above
+  }
+
+  /**
+   * Create access for documents. `perms.can` allows a create in a folder the user holds
+   * `documents:create` on. A grant on a folder should also allow creating in the
+   * folders below it, which the stored data of a new document cannot show yet, so this
+   * looks the folders above the target up and asks about each.
+   */
+  const createInFolderTree: Access = async (args) => {
+    if (await perms.can('documents:create')(args)) {
+      return true
+    }
+    // Only for a document that names a folder and no other scope: a workspace the user
+    // has no rights in must not ride along.
+    if (!args.data?.folder || args.data.workspace) {
+      return false
+    }
+    for (const folder of await foldersAbove(args.req, args.data.folder)) {
+      if (await perms.has(args.req, 'documents:create', { scope: { folder } })) {
+        return true
+      }
+    }
+    return false
+  }
 
   const collections: CollectionConfig[] = [
     {
@@ -112,7 +164,7 @@ export const createFixture = () => {
     },
     {
       slug: 'documents',
-      access: perms.crud('documents'),
+      access: { ...perms.crud('documents'), create: createInFolderTree },
       fields: [
         { name: 'title', type: 'text' },
         { name: 'workspace', type: 'relationship', relationTo: 'workspaces' },
@@ -126,25 +178,7 @@ export const createFixture = () => {
           hasMany: true,
           hooks: {
             beforeChange: [
-              async ({ data, originalDoc, req }) => {
-                const ancestors: Array<number | string> = []
-                let current: unknown = data?.folder ?? originalDoc?.folder
-                // The depth limit ends the walk if folders were ever made to form a loop.
-                for (let depth = 0; current && depth < 20; depth++) {
-                  const folder = await req.payload.findByID({
-                    id: typeof current === 'object' ? (current as { id: number | string }).id : (current as number | string),
-                    collection: 'folders',
-                    depth: 0,
-                    disableErrors: true,
-                    req,
-                  })
-                  current = folder?.parent
-                  if (current) {
-                    ancestors.push(typeof current === 'object' ? (current as { id: number | string }).id : (current as number | string))
-                  }
-                }
-                return ancestors
-              },
+              ({ data, originalDoc, req }) => foldersAbove(req, data?.folder ?? originalDoc?.folder),
             ],
           },
           relationTo: 'folders',

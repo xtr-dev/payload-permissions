@@ -149,7 +149,9 @@ Which collection applies: the `collection` option when given, otherwise the coll
 
 `perms.crud(slug)` wires the right form to each operation. `perms.can(cap)` uses the create form when `cap` is the declared `<slug>:create`, and `perms.canCreate(cap)` forces it for other capabilities.
 
-Create access sees the data before the host's hooks run. As a second check, the plugin adds a `beforeChange` hook to the first scope field of every declared collection that lists the `create` action. It runs on the final data, only when access control is not overridden, and refuses a create by a non-global holder unless at least one scope on the document is one where they hold `<slug>:create`. It is weaker than the access check on purpose (any scope, not every scope), because by then a host hook may have added scopes the client did not send.
+As a second check, the plugin adds a `beforeValidate` hook to the first scope field of every declared collection that lists the `create` action. It runs only when access control is not overridden, and refuses a create by a non-global holder unless at least one scope on the document is one where they hold `<slug>:create`. It exists for collections whose create access was not built with `perms.crud`: a hand-written function, or `perms.can` with another capability, cannot be used to put a document into a scope the user has no rights in.
+
+Both checks see the data as the client sent it, with field defaults applied. A host hook that sets or changes a scope field later in the operation runs after them and has to make its own check with `perms.has`.
 
 ### Fields
 
@@ -262,7 +264,7 @@ Removing is not guarded: a manager may take away a capability they do not hold. 
 - Code that calls the Local API with `overrideAccess: true`, including other plugins' endpoints that do so.
 - Authentication, sessions, API keys and password policy.
 - What `superAdmin` returns. If it trusts a field a user can edit, the user is a super admin.
-- Host hooks that set or change a scope field after access control has run. The create hook covers the common case; an update hook that moves documents between scopes is the host's to check.
+- Host hooks that set or change a scope field after access control has run. The plugin's checks see the data the client sent.
 - The admin panel: `hidden` and the client hook decide what is shown, never what is allowed.
 - Rate limiting, audit storage (the plugin calls `onChange`; keeping the record is the host's) and database-level security.
 - Globals. Version 1 has helpers that work in a global's `access`, but declares no capabilities for globals by itself; use custom capabilities.

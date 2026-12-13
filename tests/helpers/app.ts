@@ -1,7 +1,7 @@
 import type { CollectionConfig, Payload, SanitizedConfig } from 'payload'
 
 import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
-import { BasePayload, buildConfig, handleEndpoints } from 'payload'
+import { BasePayload, buildConfig, getPayload, handleEndpoints } from 'payload'
 
 import type { PermissionsPluginOptions } from '../../src/index.js'
 
@@ -13,6 +13,8 @@ type ID = number | string
 
 export interface TestApp {
   config: SanitizedConfig
+  /** The key of this app's instance in Payload's cache, which the REST router looks up. */
+  key: string
   payload: Payload
   perms: Fixture['perms']
   /** A second Payload instance on the same database, as another server would be. */
@@ -21,9 +23,9 @@ export interface TestApp {
 }
 
 /**
- * Starts the dev app's model on an empty database of the selected adapter. `BasePayload`
- * is initialised directly because `getPayload` keeps one instance per process, while
- * some tests need two on one database.
+ * Starts the dev app's model on an empty database of the selected adapter. The instance
+ * comes from `getPayload` under a key of its own, so that requests sent through the REST
+ * router reach this same instance and not a second one with its own copy of the roles.
  */
 export const startApp = async (
   name: string,
@@ -42,15 +44,19 @@ export const startApp = async (
     // Payload otherwise spawns a detached `payload generate:types` process on every init.
     typescript: { autoGenerate: false },
   })
-  const instances: Payload[] = []
+  const key = `${name}-${process.pid}`
+  const payload = await getPayload({ config, key })
+  const instances: Payload[] = [payload]
+  // `BasePayload` is initialised directly for the second one, because `getPayload`
+  // would hand back the first.
   const start = async () => {
-    const payload = await new BasePayload().init({ config })
-    instances.push(payload)
-    return payload
+    const instance = await new BasePayload().init({ config })
+    instances.push(instance)
+    return instance
   }
-  const payload = await start()
   return {
     config,
+    key,
     payload,
     perms: fixture.perms,
     secondInstance: start,
@@ -138,6 +144,7 @@ export const rest = async (
 ): Promise<{ json: any; status: number }> => {
   const response = await handleEndpoints({
     config: app.config,
+    payloadInstanceCacheKey: app.key,
     request: new Request(`http://localhost:3000/api${path}`, {
       body: body === undefined ? undefined : JSON.stringify(body),
       headers: {

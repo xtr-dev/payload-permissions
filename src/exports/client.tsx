@@ -47,7 +47,7 @@ export const PermissionsProvider = ({
   endpoint = '/api/permissions/me',
   initial,
 }: PermissionsProviderProps) => {
-  const [snapshot, setSnapshot] = useState<PermissionsSnapshot>(initial ?? anonymousSnapshot())
+  const [snapshot, setSnapshot] = useState<PermissionsSnapshot>(() => initial ?? anonymousSnapshot())
   const [loading, setLoading] = useState(initial === undefined)
 
   const refresh = useCallback(async () => {

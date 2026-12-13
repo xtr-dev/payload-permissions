@@ -590,12 +590,17 @@ export const permissionsPlugin =
             }
             let key = options.defaultRole
             if (options.firstUserRole) {
-              const { totalDocs } = await req.payload.count({
+              // Not `count`: without a filter MongoDB answers it with an estimate, which
+              // it refuses to give inside the transaction this create runs in.
+              const { docs } = await req.payload.find({
                 collection: collection.slug,
+                depth: 0,
+                limit: 1,
                 overrideAccess: true,
+                pagination: false,
                 req,
               })
-              if (totalDocs === 0) {
+              if (docs.length === 0) {
                 key = options.firstUserRole
               }
             }
@@ -798,7 +803,11 @@ export const permissionsPlugin =
       replace(slug, 'a user collection', withUserFields)
     }
 
-    /** Deletes the grants that point at a deleted document, as holder or as scope. */
+    /**
+     * Deletes the grants that point at a document that is being deleted, as holder or as
+     * scope. It runs before the delete: on the SQL adapters the database clears the
+     * reference when the document goes, and the grants could not be found afterwards.
+     */
     const cleanUp = (slug: string, sides: Array<'holder' | 'scope'>) => {
       if (!grantsSlug) {
         return
@@ -807,8 +816,8 @@ export const permissionsPlugin =
         ...collection,
         hooks: {
           ...collection.hooks,
-          afterDelete: [
-            ...(collection.hooks?.afterDelete ?? []),
+          beforeDelete: [
+            ...(collection.hooks?.beforeDelete ?? []),
             async ({ id, req }) => {
               await req.payload.delete({
                 collection: grantsSlug,
@@ -834,9 +843,17 @@ export const permissionsPlugin =
 
     for (const [slug, declaration] of perms.collections) {
       const createCapability = `${slug}:create`
-      // Create access judges the data the client sent. This hook judges the data that
-      // is about to be stored, after the host's hooks, for writes under access control.
-      if (declaration.scopeFields.length > 0 && declaration.actions.includes('create')) {
+      // Create access already judges the incoming data when it was built by `perms`.
+      // This hook repeats the judgement for every create under access control, so that
+      // a collection whose create access was written by hand, or with the wrong helper,
+      // still cannot be used to put a document in a scope the user has no rights in.
+      // It is a `beforeValidate` hook because that is the stage at which Payload tells
+      // a field hook whether access control is overridden.
+      if (
+        declaration.createScopeCheck &&
+        declaration.scopeFields.length > 0 &&
+        declaration.actions.includes('create')
+      ) {
         replace(slug, 'declared with scopedBy', (collection) => {
           const copy = { ...collection, fields: structuredCloneFields(collection.fields) }
           const anchor = findField(copy.fields, declaration.scopeFields[0].field)
@@ -845,7 +862,7 @@ export const permissionsPlugin =
               `permissionsPlugin: "${slug}" is scoped by the field "${declaration.scopeFields[0].field}", which it does not have at its top level.`,
             )
           }
-          addFieldHook(anchor, 'beforeChange', async ({ data, operation, overrideAccess, req, value }) => {
+          addFieldHook(anchor, 'beforeValidate', async ({ data, operation, overrideAccess, req, value }) => {
             if (operation === 'create' && !overrideAccess) {
               const effective = await perms.effective(req)
               if (!perms.createAllowed(effective, createCapability, slug, data, false)) {

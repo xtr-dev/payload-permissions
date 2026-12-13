@@ -19,6 +19,14 @@ export interface CollectionDeclarationObject<TScope extends string = string> {
    * as a grant scoped to that document. Needs `documentGrants`.
    */
   creatorCapabilities?: readonly string[]
+  /**
+   * `false` leaves out the plugin's hook that refuses a create, under access control,
+   * of a document in none of the scopes where the user holds `<slug>:create`. Do that
+   * only when the collection's own create access decides who may create where, for
+   * instance by a rule the plugin cannot express.
+   * @default true
+   */
+  createScopeCheck?: boolean
   /** Allows grants whose scope is one document of this collection. */
   documentGrants?: boolean
   /**
@@ -221,6 +229,7 @@ export interface Effective {
 
 interface NormalisedCollection {
   actions: readonly string[]
+  createScopeCheck: boolean
   creatorCapabilities: readonly string[]
   documentGrants: boolean
   /** Pairs of scope collection slug and field name on the document. */
@@ -363,6 +372,7 @@ export class Permissions<
       capabilities.push(...own)
       collections.set(slug, {
         actions: object.actions,
+        createScopeCheck: object.createScopeCheck !== false,
         creatorCapabilities: object.creatorCapabilities ?? [],
         documentGrants: object.documentGrants === true,
         scopeFields,
@@ -375,6 +385,7 @@ export class Permissions<
       if (!collections.has(collection)) {
         collections.set(collection, {
           actions: [],
+          createScopeCheck: false,
           creatorCapabilities: [],
           documentGrants: false,
           scopeFields: [],
@@ -965,7 +976,12 @@ export class Permissions<
       if (this.holdsGlobally(effective, capability)) {
         return true
       }
-      return slug ? this.documentInScope(effective, capability, slug, doc ?? data, id) : false
+      // On create there is no stored document (Payload passes an empty one), so the
+      // incoming data is what places the new document in a scope.
+      const stored = relationID((doc as { id?: unknown } | undefined)?.id) !== undefined
+      return slug
+        ? this.documentInScope(effective, capability, slug, stored ? doc : data, id)
+        : false
     }
   }
 
