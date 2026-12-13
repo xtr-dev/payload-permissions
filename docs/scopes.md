@@ -73,7 +73,7 @@ Folders inside folders work without a parent relation when each document stores 
 2. A field hook fills `ancestors` from the parents of `folder` on every write, and field access stops clients from writing it.
 3. The declaration is `scopedBy: { folder: ['folder', 'ancestors'] }`.
 
-A grant on a folder then reaches the documents in it and in the folders below it, with one query. Moving a folder then means rewriting `ancestors` on the documents below it, and your code has to do that.
+A grant on a folder then reaches the documents in it and in the folders below it, with one query. Moving a folder means rewriting `ancestors` on the documents below it, and your code has to do that.
 
 The create check refuses a create inside a sub-folder when the user's grant is on a folder higher up. It looks at the data the client sent, and the client names only the direct folder, where the user holds nothing. The dev app sets `scopeWriteChecks: false` on the collection and writes its own create access, which walks up from the named folder and asks `perms.has` for each one. [`dev/fixture.ts`](https://github.com/xtr-dev/payload-permissions/blob/main/dev/fixture.ts) has the collection, the hook and the access function, and `tests/sharing.spec.ts` runs them.
 

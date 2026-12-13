@@ -165,7 +165,7 @@ The usual way to give access is to share something with a user or a team, and bo
 - A workspace or folder is a scope type. `scopedBy: { workspace: 'workspace' }` puts documents in it, and a grant with the workspace as scope and a user or team as holder shares it.
 - One document is shared by a grant whose scope is that document, on a collection with `documentGrants: true`.
 
-Nested folders work without a parent relation when each document stores the folders above it. The dev app does this: `scopedBy: { folder: ['folder', 'ancestors'] }`, where `ancestors` is a relationship field with many values that a hook fills from the folder's parents and that no client may write. A grant on a folder then reaches the documents in it and in the folders below it, in one indexed query. Moving a folder then means rewriting `ancestors` on the documents below it, and the host's code has to do that.
+Nested folders work without a parent relation when each document stores the folders above it. The dev app does this: `scopedBy: { folder: ['folder', 'ancestors'] }`, where `ancestors` is a relationship field with many values that a hook fills from the folder's parents and that no client may write. A grant on a folder then reaches the documents in it and in the folders below it, in one indexed query. Moving a folder means rewriting `ancestors` on the documents below it, and the host's code has to do that.
 
 The create check refuses a create inside a sub-folder when the user's grant is on a folder higher up. It looks at what the client sent, and the client names only the direct folder, where the user holds nothing. The host sets `scopeWriteChecks: false` on that collection and writes its own create access, which walks up from the named folder and asks `perms.has` for each one. `dev/fixture.ts` shows it.
 
@@ -199,7 +199,7 @@ Which collection applies: the `collection` option when given, otherwise the coll
 | read, delete | no data | The table above. Payload applies the `Where`. |
 | readVersions | no data | The same decision, with the `Where` written for the versions collection: a scope field `team` becomes `version.team`, and the document's own id becomes `parent`. Payload has no default for this operation, so without a function every logged-in user reads all versions. |
 | update | incoming `data`, except for a bulk update on Payload 3.50.0 (see "Supported Payload versions") | The table above, and if `data` sets a scope field, every value it adds must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope where they do not hold the capability. The access function does not have the stored document, so it cannot tell an added value from a repeated one. For each value where the user does not hold the capability it adds `{ <field>: { in: [<id>] } }` to the `Where`: the write then reaches only documents that carry the value already. A save that repeats the document's scopes passes (the admin panel sends the whole document), a move finds no document and is refused, and a bulk update writes the documents that are in the named scope and skips the rest. |
-| create | incoming `data` | Payload treats a `Where` from create access as "allowed", so the check never returns one. A scoped holder is allowed when the data names at least one scope and holds the capability in every scope it names. Data that names no scope is passed on to the second check below, when the user holds the capability in at least one scope. |
+| create | incoming `data` | Payload treats a `Where` from create access as "allowed", so the check never returns one. A scoped holder is allowed when the data names at least one scope and holds the capability in every scope it names. Data that names no scope is passed on to the second check (see "The second check, in hooks"), when the user holds the capability in at least one scope. |
 
 `perms.crud(slug)` wires the right form to each operation, and `readVersions` gets the versions form of `<slug>:read`. `perms.canReadVersions(cap)` is the versions form by itself. `perms.can(cap)` uses the create form when `cap` is the declared `<slug>:create`, and `perms.canCreate(cap)` forces it for other capabilities.
 
@@ -222,7 +222,9 @@ Which collection applies: the `collection` option when given, otherwise the coll
 - **The escape** is an access function of the host's own, set after the spread. `enforce` has none: a collection that should keep another plugin's rule for one operation is left out of `enforce`.
 - **The plugin's own writes** (system roles at start, the grant of `creatorCapabilities`, deleting the grants of a deleted holder or scope document) run with access overridden and are not affected. Custom capabilities, other action names and `perms.has` are not affected either.
 
-As a second check, the plugin adds `beforeValidate` hooks to every declared collection with scope fields. They run only when access control is not overridden, and do two things:
+### The second check, in hooks
+
+As a second check on create and update, the plugin adds `beforeValidate` hooks to every declared collection with scope fields. They run only when access control is not overridden, and do two things:
 
 - On create, they refuse a non-global holder unless at least one scope on the document is one where they hold `<slug>:create`.
 - On update, they refuse a value that adds a scope where the user does not hold `<slug>:update` (in that scope or globally).
