@@ -113,7 +113,7 @@ These steps add the plugin to a new Payload application: the blank template of `
    pnpm add ../payload-permissions/xtr-dev-payload-permissions-0.0.0.tgz
    ```
 
-   `pnpm install` prints "Ignored build scripts: @swc/core". The build works without that script.
+   `pnpm install` prints "Ignored build scripts: @swc/core". The build works without that script. On a Node.js version older than the ones under [Requirements](#requirements), such as 22.14, it also prints an "Unsupported engine" warning, and the steps on this page still work.
 
    After the first release this becomes `pnpm add @xtr-dev/payload-permissions`.
 
@@ -214,7 +214,9 @@ These steps add the plugin to a new Payload application: the blank template of `
     |---|---|
     | `DELETE /api/posts/<id>` | `403` |
     | `PATCH /api/posts/<id>` with `{ "title": "Hello again", "published": true }` | `200`. The title changes and `published` stays as it was: Payload drops a field the user may not write and reports no error |
-    | `PATCH /api/users/<own id>` with `{ "roles": [<id of the Administrator role>] }` | `403` with `You cannot grant what you do not hold yourself: "*".` |
+    | `PATCH /api/users/<own id>` with `{ "roles": [<id of the Administrator role>] }` | `403` with `You cannot grant what you do not hold yourself: "permissions:manage-grants".` |
+
+    If the last request answers `423` instead, the second user is still open in the admin panel from step 11. Payload locks a document while somebody edits it. Leave that page and send the request again.
 
     `roles` takes the ids of role documents, not their keys. The id of a role is in the address of its page in the admin panel, and in the answer of `GET /api/roles?where[key][equals]=admin`.
 
@@ -292,6 +294,8 @@ The other helpers (`adminAccess`, `hidden`, `usersWhere`, `snapshot`, `isSuperUs
 A role on the user counts everywhere. A **grant** counts in one **scope**, and a scope is always one document: a team, a workspace, or a single post. Grants are documents in the `permission-grants` collection, each with a `holder`, a `scope`, and `roles` and `capabilities`. The collection is added when `definePermissions` has an entry under `scopes` or a collection with `documentGrants`. The definition below has both.
 
 The examples from here on use a second definition, `scoped`, in place of the quick start's `perms`. An application has one permissions object and passes it to one `permissionsPlugin` call, so in your code this is still `perms` in `src/permissions.ts`.
+
+If you try them in the quick start's application, start with a new database file. The `posts` collection below has other fields than the quick start's. With the old file, the SQLite adapter stops at start to ask in the terminal whether a column was renamed, and the first request waits until you answer.
 
 ```ts
 export const scoped = definePermissions({
@@ -584,20 +588,21 @@ Without `initial`, the provider fetches `GET /api/permissions/me`, which the plu
 These rules stop a user from giving themselves, or anyone else, more than they hold. They apply to REST, GraphQL and Local API calls with `overrideAccess: false`.
 
 - A user can create, change or delete a role only with `permissions:manage-roles`, and cannot add to a role a capability they do not hold themselves.
-- The `roles` and `capabilities` fields on a user can be written only by users who hold `permissions:manage-grants` everywhere, on create as well as on update, and only with what the writer holds. A user without that capability who sends more than they hold gets `403`. One who sends only what they already hold gets no error: Payload drops the two fields and saves the rest.
+- The `roles` and `capabilities` fields on a user can be written only by users who hold `permissions:manage-grants` everywhere, on create as well as on update, and only with what the writer holds. A user without that capability who adds a role or a capability gets `403`. The message names `permissions:manage-grants` and not what the role contains. One who sends the fields without adding anything gets no error: Payload drops the two fields and saves the rest.
 - A grant can be written only as described under [Who may write grants](#who-may-write-grants).
 - A document cannot be created in, or moved into, a scope where the writer lacks the create or update capability of its collection.
+- A duplicate is a create of everything the copy contains, and restoring a role or a grant from Payload's trash is a create too.
 
 Taking away is not restricted in the same way: a user who may edit a role, or another user's roles, can remove a capability they do not hold themselves.
 
 Four rules also apply to server code that overrides access. The first three keep an installation from locking its administrators out, and the fourth keeps stored capabilities to the ones the code defines:
 
-- A system role cannot be deleted, and its key cannot change.
+- A system role cannot be deleted or moved to the trash, and its key cannot change.
 - A role declared `protected` keeps `*`, so one edit cannot lock every administrator out.
 - The capabilities of a role declared `codeOwned` cannot be changed.
 - A capability the code does not define cannot be stored. One that is already stored and was later removed from the code grants nothing, and a warning is logged that names the role, user or grant it is on.
 
-The rule under [Public sign-up](#public-sign-up) is a fifth: it applies to every create that carries a request without a logged-in user, whether or not access is overridden.
+The rule under [Public sign-up](#public-sign-up) is a fifth: it applies to every create of a user that carries a REST or GraphQL request, whether or not access is overridden.
 
 [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md) has every rule with its status code and message, the `superAdmin` option for getting back in when the stored roles lock everyone out, the `onChange` hook for an audit log, and how to translate the messages.
 
@@ -608,7 +613,7 @@ Read this if visitors can create their own account, in any user collection.
 > [!WARNING]
 > Never pass data from a request body into `roles` or `capabilities` of a user. Pick the fields a visitor may set (`email`, `password`) and pass only those to `payload.create`.
 
-The plugin refuses a create that arrives over REST or GraphQL without a logged-in user and carries a non-empty `roles` or `capabilities`. The client gets `403` with `Roles and capabilities cannot be set without being logged in.` The rule applies in every user collection except the admin panel's. It covers Payload's `first-register` route, which exists on every auth collection and creates the first account with access overridden, and your own endpoint when it calls `payload.create({ req, overrideAccess: true })`.
+A create of a user that arrives with a request, over REST or GraphQL, can carry `roles` or `capabilities` only when the user of that request may give them. Without a logged-in user the client gets `403` with `Roles and capabilities cannot be set without being logged in.` A logged-in user needs `permissions:manage-grants` everywhere and must hold what they give, as for any other write to a user. The rule does not depend on access control: it covers Payload's `first-register` route, which exists on every auth collection and creates the first account with access overridden, and your own endpoint when it calls `payload.create({ req, overrideAccess: true })`. The one exception is the first user of the admin panel's collection.
 
 It does not cover an endpoint that calls `payload.create` without `req`. Payload treats that as server code outside any request, and so does the plugin: whatever the endpoint puts in `roles` is stored.
 
@@ -637,7 +642,9 @@ The copy is used for checks only. Whether a user may write a role, the `roles` a
 
 Nothing else is kept between requests. A user's own roles, group memberships and grants are read per request, so revoking them takes effect on the user's next request on every server.
 
-A request without a logged-in user adds no queries. A request with one works out the user's capabilities once, however many checks it makes: one query for the user's grants, plus one query for each group type declared with `membersField`, plus the roles query when the copy has expired. A request that logs in with a cookie, a token or an API key pays this even when it makes no check, because Payload loads the user for it and the user's `permissions` field is computed then. A request that checks `permissions:manage-roles` or `permissions:manage-grants`, or that writes roles or grants, always makes the roles query. Without a grants collection there is no grants query.
+A request without a logged-in user adds no queries. A request with one reads what the user holds once, however many checks it makes: one query for the grants of the user and their groups, plus one query for each group type declared with `membersField`, plus the roles query when the copy has expired. Your `superAdmin`, `groupsOf` and `grantsFor` functions are called once in that read. A request that logs in with a cookie, a token or an API key pays this even when it makes no check, because the user's `permissions` field is computed when Payload authenticates them. On Payload before 3.90 that happens in a request of Payload's own, and the first check of the real request reads once more. A request that checks `permissions:manage-roles` or `permissions:manage-grants`, or that writes roles or grants, makes the roles query as well, and nothing else a second time. Without a grants collection there is no grants query.
+
+The grants query returns every grant of the user and of their groups, and each is looked at on every request. With a few dozen grants that is not measurable. With 2,000 grants on one user it took 150 to 185 ms per request in a test on a laptop. If your users collect grants in such numbers, for instance one per shared document, prefer a group or a grant on a scope that holds the documents.
 
 ## With other plugins
 
@@ -703,7 +710,10 @@ Changing a slug, a field name or `userCollections` changes the database schema. 
 - **No conditions on a grant other than its scope**, such as an expiry date or "own documents only". For the second, write a `Where` and combine it with [`anyOf`](#combining-rules).
 - **No roles for a group that count everywhere.** A grant held by a group always has a scope.
 - **No guard on group membership.** See [Groups as holders](#groups-as-holders).
-- **Trashed documents keep their grants.** Moving a user, a group or a scope document to Payload's trash runs no delete hook, so their grants stay until the document is deleted for good.
+- **Trashed documents keep their grants.** Moving a user, a group or a scope document to Payload's trash runs no delete hook, so their grants stay until the document is deleted for good. A user in the trash cannot log in. A role or a grant in the trash gives nothing.
+- **No localized scope fields.** A `scopedBy` field, a group's `userField` and a group's `membersField` cannot have `localized: true`. The config is refused when it is built.
+- **At most 20 foreign scopes in one update.** An update whose data names more than 20 scopes where the user does not hold the update capability is refused, also when the document is in all of them already.
+- **Checks are not transactions.** A write is checked against what is stored at that moment. Two requests that arrive together can both pass a check that only one of them would pass after the other, such as two `first-register` calls on an empty collection, which Payload itself lets through.
 - **A holder who may update a document may empty its `scopedBy` field.** The document is then in no scope, and only users who hold the capability everywhere reach it.
 - **No push between servers when a role changes.** The delay is at most `roleCacheTtlMs`. See [Caching](#caching).
 - **No capabilities for collections or globals you did not list.**
@@ -727,7 +737,7 @@ Changing a slug, a field name or `userCollections` changes the database schema. 
 | A user holds a capability through a grant and `perms.has` returns `false` | Without options, `has` asks whether the user holds the capability everywhere. Pass `{ scope }`, `{ doc }` or `{ anyScope: true }`. See [Checks with a scope](#checks-with-a-scope) |
 | A user with a grant in a team gets `403` on create | The new document must be in a scope where the user holds `<slug>:create`: send the `scopedBy` field with that team. Without the field the message is `You can only put this document in a scope where you hold "<slug>:create".` With another team in the field it is Payload's own `You are not allowed to perform this action.` |
 | `perms.has({ payload, user }, …)` returns `false` in a script for a user who holds the capability | With more than one user collection, the user object needs its `collection` property, such as `collection: 'users'`. `req.user` and the user from `payload.auth` have it. Add it to a user document you loaded yourself |
-| `hidden` hides a collection from everyone | The user of the request has no `permissions` field. Payload's own logins put it there. A custom auth strategy that builds the user object itself has to add it: `user.permissions = await perms.snapshot({ payload, user })` |
+| `hidden` hides a collection from everyone | The user of the request has no `permissions` field. The plugin puts it on the user that Payload's logins and the auth strategies of your collections return, from its `onInit`. It is missing when Payload was started with `disableOnInit: true`, and on a user object your own code builds. Add it there: `user.permissions = await perms.snapshot({ payload, user })` |
 | A role change shows on one server and not on another | The other server still uses its copy of the roles, for at most `roleCacheTtlMs`. See [Caching](#caching) |
 | `Roles and capabilities cannot be set without being logged in.` | See [Public sign-up](#public-sign-up) |
 

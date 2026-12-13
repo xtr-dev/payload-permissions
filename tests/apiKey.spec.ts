@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { TestApp } from './helpers/app.js'
 
-import { routeRequestsTo, startApp } from './helpers/app.js'
+import { grant, routeRequestsTo, startApp } from './helpers/app.js'
 
 type Doc = { id: number | string } & Record<string, any>
 
@@ -58,6 +58,13 @@ beforeAll(async () => {
 afterAll(() => app?.stop())
 
 describe('the user of a request with an API key', () => {
+  it('has grants in a scope, so that a list which leaked the field would show them', async () => {
+    const team = await app.payload.create({ collection: 'teams', data: { name: 'A' } })
+    await grant(app, plain, { id: team.id, collection: 'teams' }, { capabilities: ['posts:update'] })
+    const me = await withKey('/users/as-authenticated', keys.plain)
+    expect(Object.values(me.json.user.permissions.scopes.teams)).toEqual([['posts:update']])
+  })
+
   it('carries the permissions field, so the synchronous checks answer as for a login', async () => {
     const me = await withKey('/users/as-authenticated', keys.admin)
     expect(String(me.json.user?.id)).toBe(String(admin.id))
@@ -84,6 +91,20 @@ describe('the user of a request with an API key', () => {
         // to carry the field if the lookup were recognised by the text of the query.
         '?where[email][not_equals]=apiKeyIndex',
         '?where[or][0][email][not_equals]=apiKeyIndex&where[or][1][id][exists]=true',
+        // Spellings with the field as a key that Payload does not refuse on every
+        // supported version: before 3.78 a constraint without a valid operator is
+        // skipped, and the list is answered.
+        '?where[apiKeyIndex]=x',
+        '?where[apiKeyIndex]=',
+        '?where[apiKeyIndex][0]=x',
+        '?where[apiKeyIndex][bogus]=1',
+        '?where[apiKeyIndex][EQUALS]=1',
+        '?where[and][apiKeyIndex]=x',
+        '?where[or][apiKeyIndex]=x',
+        '?where[and][0][apiKeyIndex]=x',
+        '?where[or][0][apiKeyIndex][bogus]=1&where[or][1][id][exists]=true',
+        '?where[and][0][and][0][apiKeyIndex]=x',
+        '?where[id][exists]=true&where[apiKeyIndex]=x',
       ]) {
         const list = await withKey(`/users${query}`, key, scheme)
         for (const user of list.json.docs ?? []) {

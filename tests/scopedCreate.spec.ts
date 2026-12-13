@@ -58,6 +58,8 @@ beforeAll(async () => {
   reader = await createActor(app)
   await grant(app, creator, { id: teamA.id, collection: 'teams' }, { capabilities: ['posts:read', 'posts:create'] })
   await grant(app, creator, { id: teamB.id, collection: 'teams' }, { capabilities: ['posts:read'] })
+  // The two posts are also in this organisation. A copy of one lands there too.
+  await grant(app, creator, { id: other.id, collection: 'organisations' }, { capabilities: ['posts:create'] })
   await grant(app, inDefault, { id: orgD.id, collection: 'organisations' }, { capabilities: ['posts:create'] })
   await grant(app, reader, { id: teamA.id, collection: 'teams' }, { capabilities: ['posts:read'] })
 })
@@ -94,6 +96,10 @@ describe('create access for a holder in a scope, asked without a scope in the da
     expect((await rest(app, 'POST', '/posts', { token: creator.token })).status).toBeGreaterThanOrEqual(400)
     expect((await rest(app, 'POST', '/posts', { body: { title: 'no scope' }, token: reader.token })).status).toBe(403)
     expect((await rest(app, 'POST', '/posts', { body: { team: teamB.id, title: 'foreign' }, token: creator.token })).status).toBe(403)
+    // Team A alone would do, but the default adds organisation D to the document.
+    const withDefault = await rest(app, 'POST', '/posts', { body: { team: teamA.id, title: 'default added' }, token: creator.token })
+    expect(withDefault.status).toBe(403)
+    expect(withDefault.json.errors[0].message).toBe('You can only put this document in a scope where you hold "posts:create".')
     await expect(
       app.payload.create({ collection: 'posts', data: { title: 'local' }, overrideAccess: false, user: creator.user }),
     ).rejects.toThrow()

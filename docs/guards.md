@@ -25,30 +25,35 @@ A refused write throws Payload's `APIError` with the status and message in the t
 
 | Rule | Status and message | Server code too |
 |---|---|---|
-| A system role cannot be deleted | `400` `The role "<key>" is a system role and cannot be deleted.` | Yes |
+| A system role cannot be deleted, and cannot be moved to the trash where the roles collection has `trash: true` | `400` `The role "<key>" is a system role and cannot be deleted.` | Yes |
 | The key of a system role cannot change | `400` `The key of the system role "<key>" cannot be changed.` | Yes |
 | A role declared `protected` keeps `*` | `400` `The role "<key>" must keep the capability "*".` | Yes |
 | The capabilities of a role declared `codeOwned` cannot be changed. They are written from the option every time Payload starts | `400` `The capabilities of the role "<key>" are set in code and cannot be changed.` | Yes |
 | A write cannot add a capability the code does not define, to a role, a user or a grant | `400` `The code does not define these capabilities: <capabilities>.` | Yes |
 | Roles can be created, changed and deleted only with `permissions:manage-roles`, held everywhere | `403`, Payload's own `You are not allowed to perform this action.` | No |
 | A user cannot add to a role a capability they do not hold everywhere | `403` `You cannot grant what you do not hold yourself: <capabilities>.` | No |
-| A user cannot give another user, or themselves, a capability they do not hold everywhere, or a role that contains one | `403` `You cannot grant what you do not hold yourself: <capabilities>.` | No |
-| The `roles` and `capabilities` fields on a user can be written only by users who hold `permissions:manage-grants` everywhere, on create and on update | None. Payload drops a field the user may not write and saves the rest | No |
-| A grant can be written only for a scope where the writer holds `permissions:manage-grants`, and may contain only what the writer holds in that scope or everywhere | `403`. A writer who holds `permissions:manage-grants` nowhere gets Payload's own `You are not allowed to perform this action.` So does a writer who updates or deletes a grant of a scope where they do not hold it. A writer who holds it in some scope and creates a grant, or changes one they can reach, gets `You cannot grant what you do not hold yourself: <capabilities>.` The list names what they lack in the grant's scope, `"permissions:manage-grants"` included | No |
+| A role or a capability can be added to a user only by a writer who holds `permissions:manage-grants` everywhere, on create and on update | `403` `You cannot grant what you do not hold yourself: "permissions:manage-grants".` The message names nothing else, so it does not tell the writer what a role contains | No |
+| Such a writer cannot give another user, or themselves, a capability they do not hold everywhere, or a role that contains one | `403` `You cannot grant what you do not hold yourself: <capabilities>.` | No |
+| A write to a user's `roles` or `capabilities` that adds nothing, by a writer without `permissions:manage-grants` everywhere | None. Payload drops a field the user may not write and saves the rest | No |
+| A grant can be written only for a scope where the writer holds `permissions:manage-grants`, and may contain only what the writer holds in that scope or everywhere | `403`. A writer who holds `permissions:manage-grants` nowhere gets Payload's own `You are not allowed to perform this action.` So does a writer who updates or deletes a grant of a scope where they do not hold it. A writer who holds it in some scope and writes a grant for another scope gets `You cannot grant what you do not hold yourself: "permissions:manage-grants".` A writer who manages grants in the grant's scope gets the same message with the list of what they lack there | No |
 | The scope of a grant must be one document of a scope collection | `400` `The scope of a grant must be one document of a collection that grants can be limited to.` | No |
 | A role is named by its id exactly as stored. An id in another spelling that the database would still resolve, such as `"01"` for the role `1`, is refused | `400` `These are not ids of roles: <ids>.` | No |
 | A document cannot be created in, or moved into, a scope where the writer lacks the create or update capability of its collection | `403`. Payload's own `You are not allowed to perform this action.` when the collection's access function refuses, which is the usual case with `perms.crud`. `You can only put this document in a scope where you hold "<capability>".` when the plugin's hook on the collection refuses: a create whose data names no scope, a restored version, or a collection whose access you wrote yourself. A bulk update (`PATCH` with `where`) on a Payload version that does not pass the data to update access, such as 3.50.0, reports the refusal per document, with status `400` and the hook's message | No |
-| A create over REST or GraphQL without a logged-in user cannot carry roles or capabilities, in any user collection but the admin panel's | `403` `Roles and capabilities cannot be set without being logged in.` | Yes, when the call carries such a request. See [Public sign-up](#public-sign-up) |
+| An update cannot name more than 20 scopes where the writer lacks the update capability, even when the document is in all of them already | `403`, Payload's own `You are not allowed to perform this action.` | No |
+| A create of a user that arrives with a request over REST or GraphQL can carry roles or capabilities only when the user of that request may give them. Without a logged-in user it cannot carry any. The first user of the admin panel's collection is the one exception | `403` `Roles and capabilities cannot be set without being logged in.` without a user. The two messages for a user's `roles` above for a logged-in user | Yes, when the call carries such a request. See [Public sign-up](#public-sign-up) |
+| A capability list is a list of text. A single text is stored as a list of one | `400` `The code does not define these capabilities: <capabilities>.` for an entry that is not text, with the entry as JSON | Yes |
 
 In the messages, `<capabilities>` and `<ids>` stand for a list in which each value is in double quotes, such as `"posts:delete", "*"`.
 
 Notes on these rules:
 
-- **The two rules on a user's `roles` and `capabilities` work together.** The hook that compares what is given with what the writer holds runs first, and field access second. A user without `permissions:manage-grants` who asks for more than they hold gets the `403`. One who asks only for what they already hold gets no error, and the field is dropped.
+- **The rules on a user's `roles` and `capabilities` work together.** The hook that judges what is added runs first, and field access second. A user without `permissions:manage-grants` who adds a role or a capability gets the `403`, whatever the role contains. One who sends the fields without adding anything, to remove a role for instance, gets no error, and the field is dropped.
 - **Removing is not limited to what the remover holds.** A user who may edit a role can remove a capability they do not hold, and the same goes for the roles and capabilities of another user. Two users who both hold `permissions:manage-grants` can therefore take it away from each other: everywhere by editing each other's `roles`, and within a scope by deleting each other's grants.
 - **A grant is checked as a whole.** The writer must hold everything the grant contains after the write. A scoped holder cannot edit a grant that contains more than they hold, except to take those capabilities out. Deleting a grant needs only `permissions:manage-grants` in its scope.
 - **Nothing a scoped holder can write counts everywhere.** Roles and capabilities that count everywhere are fields on the user document, which a user who holds `permissions:manage-grants` only in a scope cannot write.
 - **Who can read roles and grants.** Every logged-in user of a user collection can read the keys and labels of roles, because the role picker on a user needs them. What a role allows, its `capabilities` field, is readable only with `permissions:manage-roles`, or with `permissions:manage-grants` in any scope. A user reads their own `roles`, `capabilities` and `permissions` fields and the grants they hold as a user. Another user's three fields are readable only with `permissions:manage-grants` held everywhere, and another holder's grants only with `permissions:manage-grants` in the grant's scope or everywhere.
+- **A duplicate is a create.** Payload's duplicate, in the admin panel, over REST (`POST /api/<slug>/<id>/duplicate`) and over GraphQL, creates a document from the copied one and the data sent with it. The copy is checked as a create of everything it will contain: every scope it will be in, every capability of a copied role, the whole of a copied grant, and the roles and capabilities of a copied user where a user collection allows duplicates.
+- **The trash.** On a collection with `trash: true`, Payload moves a document to the trash with an update and no delete hook runs. A role or a grant in the trash gives nothing. Moving one there is judged as a delete, and taking one out as a create: the restorer must hold everything it contains. A system role cannot be moved to the trash by anyone. If one is in the trash when Payload starts, because it was put there in the database, the plugin takes it out again. A user in the trash cannot log in, and their token stops working. A scope document in the trash keeps its grants, because the documents in that scope are still there.
 - **Restoring a version is a write.** On a collection with versions, a restore is checked as the update it is: the scope rule for documents, and the rules above for a user's `roles` and `capabilities`, for roles and for grants when you turned versions on for those collections. The versions of roles are readable with `permissions:manage-roles`, and those of grants with `permissions:manage-grants` held everywhere.
 - **Grants are deleted with their holder and with their scope document.** Deleting a user, a group or a scope document deletes the grants that have it as holder or scope, after the delete has happened. A refused delete leaves them. Moving a document to Payload's trash is not a delete, and leaves them too.
 - **The plugin's own writes at start.** When Payload starts, the plugin creates missing system roles and writes the capabilities of `codeOwned` roles. Those two writes skip the `protected` and `codeOwned` rules, which they exist to carry out. They are marked on Payload's request context, which is created on the server for each request: nothing in a request's body, query or headers can set it. Server code that passes the same mark in the `context` of a Local API call skips the two rules as well, like any other code that runs on your server.
@@ -64,20 +69,19 @@ Read this if visitors can create their own account in a user collection, such as
 
 ### What is refused
 
-The plugin refuses a create when all of these are true:
+A create of a user that arrives with a request, over REST or GraphQL, and has a non-empty `roles` or `capabilities` is judged by who sent the request:
 
-1. It arrives over REST or GraphQL.
-2. No one is logged in.
-3. Its data has a non-empty `roles` or `capabilities`.
-4. The collection is a user collection other than the admin panel's (`admin.user` in the Payload config).
+| Sender | Result |
+|---|---|
+| No one is logged in | `403` `Roles and capabilities cannot be set without being logged in.` |
+| A logged-in user of any user collection, without `permissions:manage-grants` everywhere | `403` `You cannot grant what you do not hold yourself: "permissions:manage-grants".` |
+| A logged-in user who holds `permissions:manage-grants` everywhere | Allowed for what they hold themselves. `403` with the list of what they lack otherwise |
 
-The client gets status `403` with the message `Roles and capabilities cannot be set without being logged in.`
+It makes no difference whether the create ran with access overridden. Payload has a `first-register` route on every auth collection. While the collection has no users, that route creates the account with access overridden and with the data as the client sent it, and anyone can call it: a visitor, or a user who is logged in to another collection. An endpoint of yours that calls `payload.create({ req, overrideAccess: true })` looks the same to the plugin. Both are a create that carries a request, and what the request's body put in `roles` cannot be told from what your code put there. Without the rule, the first caller of `first-register` on an empty `customers` collection could give themselves `*`.
 
-This check is a field hook, and Payload asks the collection's create access first. A plain `POST /api/customers` without a login therefore gets Payload's own `403`, `You are not allowed to perform this action.`, on any collection whose create access refuses visitors, which is Payload's default. The plugin's message appears where access is overridden or open: on `first-register`, in your own endpoint, and on a collection with `create: () => true`.
+This check is a field hook, and Payload asks the collection's create access first. A plain `POST /api/customers` without a login therefore gets Payload's own `403`, `You are not allowed to perform this action.`, on any collection whose create access refuses visitors, which is Payload's default. The plugin's messages appear where access is overridden or open: on `first-register`, in your own endpoint, and on a collection with `create: () => true`.
 
-The rule also applies when your own endpoint calls `payload.create({ req, overrideAccess: true })`. Payload has a `first-register` route on every auth collection. While the collection is empty, that route creates the account with access overridden and with the data as the visitor sent it. Your endpoint and that route are both a request without a user and with access overridden, so the plugin cannot tell them apart. Without the rule, the first visitor of an empty `customers` collection could give themselves `*`.
-
-In the admin panel's own collection the rule does not apply, so that the first administrator can be registered. A later create there without a login goes through the ordinary rules: it needs create access to the collection, and roles in its data are refused because a request without a user holds nothing.
+There is one exception. In the admin panel's own collection (`admin.user` in the Payload config), a create with access overridden may carry roles and capabilities while that collection has no users at all, so that the first administrator can be registered. Users in the trash count as users here. Payload's own `first-register` does not count them: it opens again when every user of a collection with `trash: true` is in the trash. An account registered then gets `defaultRole` and nothing it asks for.
 
 ### Giving new accounts a role
 
@@ -158,6 +162,7 @@ The plugin catches request data in `roles` or `capabilities` only when the creat
 - A logged-in user who holds `permissions:manage-grants` everywhere can create an account with the roles and capabilities they hold themselves.
 - The first user of the admin panel's own collection can be registered with roles and capabilities, and gets `firstUserRole` in addition.
 - A create with empty `roles` and `capabilities` passes.
+- A role that a hook of yours sets in `beforeChange`, as `giveCustomerRole` does, is stored: the check has run by then, on the data as the request sent it.
 
 ## `superAdmin`: a way back in
 
@@ -243,7 +248,9 @@ Refusals by an access function carry Payload's own text, `You are not allowed to
 - Hooks of yours that set or change a `scopedBy` field after validation, in `beforeChange` for instance. The plugin's checks have run by then.
 - Sign-up endpoints that call `payload.create` without `req`.
 - What `superAdmin` returns.
-- Documents in Payload's trash, whose grants stay.
+- Users, groups and scope documents in Payload's trash, whose grants stay until the document is deleted for good.
+- Closing Payload's `first-register` route on a user collection with `trash: true` once every user is in the trash. The plugin limits what such an account holds, and Payload decides whether it can be made.
+- Two requests at the same moment. Each write is checked against what is stored when the check runs. A write that another request finishes between the check and the save is not seen, and Payload's `first-register` itself lets several requests through when they arrive together on an empty collection.
 - Storing the audit record, rate limiting, authentication and sessions.
 
 [docs/DESIGN.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/DESIGN.md#threat-model) has the full threat model: what the plugin defends against and what it does not.

@@ -166,10 +166,21 @@ describe('global roles and capabilities on a user', () => {
     expect(refused.status).toBe(403)
     const { totalDocs } = await app.payload.count({ collection: 'users', where: { email: { equals: 'sneaky@example.com' } } })
     expect(totalDocs).toBe(0)
-    // Asking only for what one holds passes the escalation check, and is then dropped
-    // by the field access, because this user may not assign anything at all.
+    // Asking only for what one holds is refused too, because this user may not assign
+    // anything at all. The refusal names that and nothing else.
+    for (const extra of [{ capabilities: ['posts:read'] }, { roles: [roleID.member] }]) {
+      const quiet = await rest(app, 'POST', '/users', {
+        body: { email: 'quiet@example.com', password: 'test-password', ...extra },
+        token: roleManager.token,
+      })
+      expect(quiet.status).toBe(403)
+      expect(quiet.json.errors[0].message).toBe(
+        'You cannot grant what you do not hold yourself: "permissions:manage-grants".',
+      )
+    }
+    // Without the two fields the same user creates an account, which gets the default role.
     const created = await rest(app, 'POST', '/users', {
-      body: { capabilities: ['posts:read'], email: 'quiet@example.com', password: 'test-password' },
+      body: { email: 'quiet@example.com', password: 'test-password' },
       token: roleManager.token,
     })
     expect(created.status).toBe(201)

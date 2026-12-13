@@ -1,12 +1,13 @@
-import type { CollectionConfig, Payload, SanitizedConfig } from 'payload'
+import type { CollectionConfig, Config, Payload, SanitizedConfig } from 'payload'
 
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
+import { GRAPHQL_POST } from '@payloadcms/next/routes'
 import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
 import { BasePayload, buildConfig, handleEndpoints } from 'payload'
 
-import type { PermissionsPluginOptions } from '../../src/index.js'
+import type { Permissions, PermissionsPluginOptions } from '../../src/index.js'
 
 import { createFixture } from '../../dev/fixture.js'
 import { permissionsPlugin } from '../../src/index.js'
@@ -28,10 +29,10 @@ export const severalInstances: boolean =
 type Fixture = ReturnType<typeof createFixture>
 type ID = number | string
 
-export interface TestApp {
+export interface TestApp<TPerms = Fixture['perms']> {
   config: SanitizedConfig
   payload: Payload
-  perms: Fixture['perms']
+  perms: TPerms
   /** A second Payload instance on the same database, as another server would be. */
   secondInstance: () => Promise<Payload>
   stop: () => Promise<void>
@@ -76,21 +77,23 @@ const indexesBuilt = async (payload: Payload): Promise<void> => {
   await Promise.all(models.map((model) => model.init?.()))
 }
 
-/** Starts the dev app's model on an empty database of the selected adapter. */
-export const startApp = async (
+/**
+ * Starts an app with a permission model and collections of the test's own, on an empty
+ * database of the selected adapter. `extra` is spread into the Payload config, for
+ * settings such as `localization`.
+ */
+export const startCustom = async <TPerms extends Permissions<any, any, any>>(
   name: string,
-  overrides: {
-    collections?: (collections: CollectionConfig[]) => CollectionConfig[]
-    options?: Partial<PermissionsPluginOptions<any, any>>
-  } = {},
-): Promise<TestApp> => {
-  const fixture = createFixture()
-  const collections = overrides.collections?.(fixture.collections) ?? fixture.collections
+  perms: TPerms,
+  collections: CollectionConfig[],
+  options: Partial<PermissionsPluginOptions<any, any>> = {},
+  extra: Partial<Config> = {},
+): Promise<TestApp<TPerms>> => {
   const config = await buildConfig({
     collections,
     db: testDatabaseAdapter({ name }),
     plugins: [
-      permissionsPlugin(fixture.perms, { ...fixture.pluginOptions, ...overrides.options }),
+      permissionsPlugin(perms, options),
       // After the plugin in the list, so that it wraps the plugin's `onInit`, which
       // writes the system roles: the first transaction of every app.
       (incoming) => ({
@@ -104,6 +107,7 @@ export const startApp = async (
     secret: 'test-secret-key',
     // Payload otherwise spawns a detached `payload generate:types` process on every init.
     typescript: { autoGenerate: false },
+    ...extra,
   })
   const instances: Payload[] = []
   // `BasePayload` is initialised directly: `getPayload` hands every caller in the
@@ -117,7 +121,7 @@ export const startApp = async (
   return {
     config,
     payload,
-    perms: fixture.perms,
+    perms,
     secondInstance: start,
     stop: async () => {
       for (const instance of instances) {
@@ -126,6 +130,25 @@ export const startApp = async (
       }
     },
   }
+}
+
+/** Starts the dev app's model on an empty database of the selected adapter. */
+export const startApp = (
+  name: string,
+  overrides: {
+    collections?: (collections: CollectionConfig[]) => CollectionConfig[]
+    extra?: Partial<Config>
+    options?: Partial<PermissionsPluginOptions<any, any>>
+  } = {},
+): Promise<TestApp> => {
+  const fixture = createFixture()
+  return startCustom(
+    name,
+    fixture.perms,
+    overrides.collections?.(fixture.collections) ?? fixture.collections,
+    { ...fixture.pluginOptions, ...overrides.options },
+    overrides.extra,
+  )
 }
 
 let counter = 0
@@ -139,7 +162,7 @@ export interface Actor {
 
 /** Creates a user with these global roles (by key) and capabilities, and logs them in. */
 export const createActor = async (
-  app: TestApp,
+  app: Pick<TestApp<unknown>, 'payload'>,
   data: { capabilities?: string[]; collection?: string; roles?: string[]; teams?: ID[] } = {},
 ): Promise<Actor> => {
   const { payload } = app
@@ -170,7 +193,7 @@ export const createActor = async (
 
 /** Gives a holder (a user by default) roles and capabilities within one scope. */
 export const grant = async (
-  app: TestApp,
+  app: Pick<TestApp<unknown>, 'payload'>,
   holder: { collection?: string; id: ID },
   scope: { collection: string; id: ID },
   what: { capabilities?: string[]; roles?: string[] },
@@ -196,10 +219,10 @@ export const grant = async (
  * and the plugin's endpoint run as they do in a deployed app.
  */
 export const rest = async (
-  app: TestApp,
+  app: Pick<TestApp<unknown>, 'config' | 'payload'>,
   method: 'DELETE' | 'GET' | 'PATCH' | 'POST',
   path: string,
-  { body, token }: { body?: unknown; token?: string } = {},
+  { body, headers = {}, token }: { body?: unknown; headers?: Record<string, string>; token?: string } = {},
 ): Promise<{ json: any; status: number }> => {
   routeRequestsTo(app.payload)
   const response = await handleEndpoints({
@@ -209,12 +232,34 @@ export const rest = async (
       headers: {
         ...(token ? { Authorization: `JWT ${token}` } : {}),
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...headers,
       },
       method,
     }),
   })
   return { json: await response.json().catch(() => null), status: response.status }
 }
+
+/** Sends a GraphQL request through the route handler that a Next.js app mounts. */
+export const graphql = async (
+  app: Pick<TestApp<unknown>, 'config' | 'payload'>,
+  query: string,
+  token?: string,
+): Promise<{ data?: any; errors?: Array<{ message: string }> }> => {
+  routeRequestsTo(app.payload)
+  const response = await GRAPHQL_POST(app.config)(
+    new Request('http://localhost:3000/api/graphql', {
+      body: JSON.stringify({ query }),
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `JWT ${token}` } : {}) },
+      method: 'POST',
+    }),
+  )
+  return response.json()
+}
+
+/** The message of a refusal, or of a success, as REST answers it. */
+export const message = (response: { json: any }): string | undefined =>
+  response.json?.errors?.[0]?.message ?? response.json?.message
 
 /** The ids in a list of documents, as strings, sorted, for comparing across adapters. */
 export const ids = (docs: Array<{ id: ID }>): string[] => docs.map((doc) => String(doc.id)).sort()
