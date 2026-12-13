@@ -945,11 +945,11 @@ export class Permissions<
     capability: string,
     slug: string,
     data: unknown,
-  ): Array<{ held: boolean }> {
-    const named: Array<{ held: boolean }> = []
+  ): Array<{ field: string; held: boolean; id: DocumentID }> {
+    const named: Array<{ field: string; held: boolean; id: DocumentID }> = []
     for (const { collection, field } of this.collections.get(slug)?.scopeFields ?? []) {
       for (const id of relationIDs(valueAtPath(data, field))) {
-        named.push({ held: this.holdsIn(effective, collection, id, capability) })
+        named.push({ id, field, held: this.holdsIn(effective, collection, id, capability) })
       }
     }
     return named
@@ -1013,8 +1013,10 @@ export class Permissions<
 
   /**
    * Collection access for one capability: `true` for a global holder, a `Where` for a
-   * holder in some scopes, `false` otherwise. On update, the scopes the incoming data
-   * names must be ones where the user holds the capability too.
+   * holder in some scopes, `false` otherwise. On update, a scope that the incoming data
+   * names and where the user does not hold the capability narrows the `Where` to the
+   * documents that are in that scope already, so repeating a document's scope passes
+   * and moving it into such a scope finds no document to write.
    *
    * When the capability is the declared `<slug>:create`, the create form applies (see
    * `canCreate`), because Payload reads a `Where` from create access as plain consent.
@@ -1053,13 +1055,20 @@ export class Permissions<
       if (!where) {
         return false
       }
-      // `data` is the incoming change on update. A scope it names that the user does
-      // not hold the capability in would move the document out of their reach and
-      // into somebody else's scope.
-      if (data && this.namedScopes(effective, capability, slug, data).some((scope) => !scope.held)) {
-        return false
+      // `data` is the incoming change on update. A scope it names where the user does
+      // not hold the capability is harmless when the document is in that scope
+      // already, and a move into somebody else's scope when it is not. Clients repeat
+      // unchanged scope fields all the time (the admin panel saves the whole
+      // document), so the answer cannot simply be "refused".
+      //
+      // The stored document is not at hand here, and for a bulk update there are many.
+      // The constraint therefore says it: only documents that already carry each such
+      // scope in the same field match, so the write reaches no document it would move.
+      const foreign = data && !versions ? this.namedScopes(effective, capability, slug, data).filter((scope) => !scope.held) : []
+      if (foreign.length === 0) {
+        return where
       }
-      return where
+      return { and: [where, ...foreign.map(({ id, field }) => ({ [field]: { in: [id] } }))] }
     }
   }
 
