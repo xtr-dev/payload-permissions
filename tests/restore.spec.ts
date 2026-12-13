@@ -44,7 +44,7 @@ const versionOf = async (collection: string, id: ID, matches: (version: Doc) => 
   const { docs } = await app.payload.findVersions({
     collection,
     depth: 0,
-    pagination: false,
+    limit: 100,
     where: { parent: { equals: id } },
   })
   const found = docs.find((candidate) => matches(candidate.version as Doc))
