@@ -81,8 +81,8 @@ if (await perms.has(req, 'reports:export')) {
 
 | | |
 |---|---|
-| Payload | `^3.41.0` (peer dependency). The other xtr.dev plugins start at 3.37. Before 3.41.0, Payload could not empty a text field with many values on SQLite and Postgres, so the last capability could not be taken from a role, a user or a grant. CI runs the tests on 3.41.0 and on 3.96.0 |
-| `@payloadcms/ui` and React | `^3.41.0` and `^18.2.0 \|\| ^19.0.0`, both optional peer dependencies. Only the capability picker of the admin panel and the React provider use them, and a Payload application with an admin panel has both |
+| Payload | `^3.50.0` (peer dependency). From 3.50.0, restoring a version of a document runs the field hooks and field access of an update, which is where the plugin's write rules are. On earlier versions a restore wrote the old version unchecked, so a user could move a document into a scope where they hold nothing, or give a role back a capability. CI runs the tests on 3.50.0 and on 3.96.0 |
+| `@payloadcms/ui` and React | `^3.50.0` and `^18.2.0 \|\| ^19.0.0`, both optional peer dependencies. Only the capability picker of the admin panel and the React provider use them, and a Payload application with an admin panel has both |
 | Node.js | `^18.20.2 \|\| >=20.9.0`. The package is ESM only |
 | Database | SQLite, Postgres or MongoDB, with Payload's own adapters. CI runs the test suite on all three: SQLite, Postgres 16 and MongoDB 7 as a replica set |
 | Your Payload config | An auth collection. The plugin adds its fields to the admin panel's user collection (`admin.user`, `users` by default) unless you name others in [`userCollections`](#plugin-options) |
