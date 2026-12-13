@@ -109,7 +109,9 @@ export interface PermissionsPluginOptions<
   roles?: { overrides?: (collection: CollectionConfig) => CollectionConfig; slug?: string }
   /**
    * A way in that does not depend on stored roles: users for whom this returns `true`
-   * pass every check. Called once per request.
+   * pass every check. Called once per request and user. Judge `user`, not `req.user`:
+   * when the effective capabilities of another user are computed, for the `permissions`
+   * field on that user's document, `req` is the request of whoever is reading.
    */
   superAdmin?: (args: {
     payload: Payload
@@ -130,7 +132,18 @@ export interface PermissionsPluginOptions<
 /** Marks the plugin's own role sync on `req.context`, which requests cannot set. */
 const SYNC_CONTEXT = 'permissionsSystemRoleSync'
 
-const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : [])
+/**
+ * A capability list as a client may send it. A single string counts as a list of one,
+ * because a database adapter may store it that way; reading it as "no capabilities"
+ * would let it past the checks below.
+ */
+const stringList = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? value.map(String)
+    : value === undefined || value === null
+      ? []
+      : // Anything else is no capability; as text it is refused as an unknown one.
+        [typeof value === 'string' ? value : JSON.stringify(value)]
 
 const idList = (value: unknown): string[] =>
   (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value])
@@ -219,9 +232,73 @@ export const permissionsPlugin =
       }
     }
 
+    /**
+     * The relationship field `name` of a collection, checked to point at exactly
+     * `target`. The checks compare ids only, so a field that can also hold documents
+     * of another collection would let an id of that collection count.
+     */
+    const relationshipTo = (
+      slug: string,
+      name: string,
+      target: readonly string[],
+      why: string,
+    ): string | undefined => {
+      const collection = (incoming.collections ?? []).find((candidate) => candidate.slug === slug)
+      if (!collection) {
+        // Reported further down, with the hint about plugin order.
+        return undefined
+      }
+      const field = findField(collection.fields, name)
+      if (!field) {
+        throw new Error(
+          `permissionsPlugin: "${slug}" has no field "${name}" at its top level (${why}).`,
+        )
+      }
+      if (
+        (field.type !== 'relationship' && field.type !== 'upload') ||
+        typeof field.relationTo !== 'string' ||
+        !target.includes(field.relationTo)
+      ) {
+        throw new Error(
+          `permissionsPlugin: the field "${name}" of "${slug}" (${why}) must be a relationship to ${target.map((value) => `"${value}"`).join(' or ')} alone.`,
+        )
+      }
+      return field.relationTo
+    }
+
+    for (const [slug, declaration] of perms.collections) {
+      for (const scopeField of declaration.scopeFields) {
+        relationshipTo(slug, scopeField.field, [scopeField.collection], `scopedBy ${scopeField.type}`)
+      }
+    }
+    const memberCollections: Record<string, string> = {}
+    for (const [groupCollection, group] of perms.groups) {
+      if (group.membersField) {
+        const pointsAt = relationshipTo(
+          groupCollection,
+          group.membersField,
+          userCollections,
+          'membersField of a group',
+        )
+        if (pointsAt) {
+          memberCollections[groupCollection] = pointsAt
+        }
+      }
+      if (group.userField) {
+        for (const userCollection of userCollections) {
+          const collection = (incoming.collections ?? []).find(({ slug }) => slug === userCollection)
+          // A user collection without the field has no members of this group type.
+          if (collection && findField(collection.fields, group.userField)) {
+            relationshipTo(userCollection, group.userField, [groupCollection], 'userField of a group')
+          }
+        }
+      }
+    }
+
     perms.bind({
       fields,
       grantsSlug,
+      memberCollections,
       onUnknownCapability:
         options.onUnknownCapability ??
         (({ capabilities, payload, source }) =>
@@ -284,8 +361,48 @@ export const permissionsPlugin =
       if (roleIDs.length === 0) {
         return []
       }
-      const catalogue = await perms.roles(req.payload, req)
+      let catalogue = await perms.roles(req.payload, req)
+      if (roleIDs.some((id) => !catalogue.byId.has(id))) {
+        // The role may have been created on another instance since the copy was loaded.
+        perms.invalidateRoles(req.payload)
+        catalogue = await perms.roles(req.payload, req)
+      }
+      // An id that is not a role's id exactly as stored is refused, not read as a role
+      // without capabilities: the database may still resolve it to a role ("01" is
+      // stored as 1, an ObjectId in capitals as the same ObjectId).
+      const unknown = roleIDs.filter((id) => !catalogue.byId.has(id))
+      if (unknown.length > 0) {
+        throw invalid(messages.unknownRole({ ids: unknown, req }))
+      }
       return roleIDs.flatMap((id) => catalogue.byId.get(id)?.capabilities ?? [])
+    }
+
+    /**
+     * Refuses roles or capabilities in the data of a create that arrives over REST or
+     * GraphQL without a logged-in user, in a user collection other than the admin
+     * panel's.
+     *
+     * Payload's `first-register` route exists for every auth collection. While such a
+     * collection is empty it creates the account with access control overridden and
+     * the client's data as it came, so the other checks, which trust code that
+     * overrides access, would let an anonymous visitor pick their own roles. In the
+     * admin collection that request creates the first administrator, and is left alone.
+     */
+    const refuseAnonymousGrant = (
+      userCollection: string,
+      operation: string | undefined,
+      req: PayloadRequest,
+      granted: boolean,
+    ): void => {
+      if (
+        granted &&
+        operation === 'create' &&
+        !req.user &&
+        req.payloadAPI !== 'local' &&
+        userCollection !== adminUserCollection
+      ) {
+        throw forbidden(messages.anonymousGrant({ req }))
+      }
     }
 
     /** Throws unless the request's user holds every one of these capabilities (in `scope`, or globally). */
@@ -314,7 +431,7 @@ export const permissionsPlugin =
         delete: perms.can(manageRoles),
         // Labels and keys are needed by the role picker on a user or grant. What a role
         // allows is behind the field access of `capabilities`.
-        read: ({ req }) => Boolean(req.user),
+        read: ({ req }) => Boolean(req.user && userCollections.includes(req.user.collection)),
         update: perms.can(manageRoles),
       },
       admin: {
@@ -488,7 +605,11 @@ export const permissionsPlugin =
         hooks: {
           beforeValidate: [
             async ({ operation, originalDoc, overrideAccess, req, value }) => {
-              if (value === undefined || operation === 'read' || overrideAccess) {
+              if (value === undefined || operation === 'read') {
+                return value
+              }
+              refuseAnonymousGrant(userCollection, operation, req, idList(value).length > 0)
+              if (overrideAccess) {
                 return value
               }
               const previous = idList(originalDoc?.[fields.roles])
@@ -518,6 +639,7 @@ export const permissionsPlugin =
               }
               const next = stringList(value)
               const previous = stringList(originalDoc?.[fields.capabilities])
+              refuseAnonymousGrant(userCollection, operation, req, next.length > 0)
               refuseUnknown(next, previous, req)
               if (!overrideAccess) {
                 await requireHolds(
@@ -607,6 +729,10 @@ export const permissionsPlugin =
                 overrideAccess: true,
                 pagination: false,
                 req,
+                // Users in the trash count: a collection whose users were all trashed
+                // is not a new installation. Payload versions without a trash ignore
+                // the option, and their types do not know it.
+                ...({ trash: true } as object),
               })
               if (docs.length === 0) {
                 key = options.firstUserRole
@@ -723,12 +849,20 @@ export const permissionsPlugin =
                       return value
                     }
                     const scope = (value ?? originalDoc?.scope) as
-                      | { relationTo?: string; value?: unknown }
+                      | { relationTo?: unknown; value?: unknown }
                       | undefined
                     const id = relationID(scope?.value)
-                    if (!scope?.relationTo || id === undefined) {
-                      // Left to the `required` validation.
-                      return value
+                    // Anything but one `{ relationTo, value }` is refused here. Payload's
+                    // own validation accepts a list of them on this field, and the SQL
+                    // adapters would store its first entry, unchecked.
+                    if (
+                      !scope ||
+                      Array.isArray(scope) ||
+                      typeof scope.relationTo !== 'string' ||
+                      !scopeCollections.includes(scope.relationTo) ||
+                      id === undefined
+                    ) {
+                      throw invalid(messages.invalidScope({ req }))
                     }
                     // The writer must manage grants in this scope, and can pass on
                     // only what they hold there (or everywhere) themselves.
@@ -901,12 +1035,8 @@ export const permissionsPlugin =
         replace(slug, 'declared with scopedBy', (collection) => {
           const copy = { ...collection, fields: cloneFields(collection.fields) }
           declaration.scopeFields.forEach((scopeField, index) => {
-            const field = findField(copy.fields, scopeField.field)
-            if (!field) {
-              throw new Error(
-                `permissionsPlugin: "${slug}" is scoped by the field "${scopeField.field}", which it does not have at its top level.`,
-              )
-            }
+            // Present: `relationshipTo` has checked every scope field.
+            const field = findField(copy.fields, scopeField.field) as Field
             addFieldHook(
               field,
               'beforeValidate',
@@ -985,16 +1115,7 @@ export const permissionsPlugin =
         )
       }
       replace(slug, 'listed in enforce', (collection) => {
-        const access = perms.crud(slug as TSlug)
-        return {
-          ...collection,
-          access: {
-            ...collection.access,
-            ...access,
-            // Versions hold the same data as the documents, so they follow `read`.
-            ...(access.read ? { readVersions: access.read } : {}),
-          },
-        }
+        return { ...collection, access: { ...collection.access, ...perms.crud(slug as TSlug) } }
       })
     }
 

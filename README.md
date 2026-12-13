@@ -125,7 +125,7 @@ export const scoped = definePermissions({
 ```
 
 - `scopes` names the collections whose documents a grant can be limited to.
-- `scopedBy` says which relationship field puts a document in a scope. A post whose `team` field holds team 7 is in the scope "team 7". A field with many values puts the document in each of them, and a list of field names (`scopedBy: { folder: ['folder', 'ancestors'] }`) counts all of them.
+- `scopedBy` says which relationship field puts a document in a scope. The field must point at the scope's collection alone. A post whose `team` field holds team 7 is in the scope "team 7". A field with many values puts the document in each of them, and a list of field names (`scopedBy: { folder: ['folder', 'ancestors'] }`) counts all of them.
 - `documentGrants: true` allows a grant whose scope is one post. `creatorCapabilities` gives such a grant to whoever creates a post.
 - `groups` names the collections whose documents can hold a grant for their members. A group says who holds a grant, and a scope says where. `teams` is both here: a team can hold a grant on a workspace, and a user can hold a grant in a team.
 
@@ -219,8 +219,9 @@ permissionsPlugin(perms, {
 
 | Helper | Returns | Use it for |
 |---|---|---|
-| `perms.crud(slug)` | An access function for each of `create`, `read`, `update`, `delete` that the collection declares | `access` of a collection |
+| `perms.crud(slug)` | An access function for each of `create`, `read`, `update`, `delete` that the collection declares, and `readVersions` when it declares `read` | `access` of a collection |
 | `perms.can(capability)` | A Payload `Access`: `true`, `false`, or a `Where` for a scoped holder | One operation, a global, a custom capability |
+| `perms.canReadVersions(capability)` | A Payload `Access` whose `Where` is written for the versions of a collection | `readVersions`, when you do not use `crud` |
 | `perms.canCreate(capability)` | A Payload `Access` that never returns a `Where` | Create access guarded by a capability other than `<slug>:create` |
 | `perms.canField(capability)` | A Payload `FieldAccess` (boolean) | `access` of a field |
 | `perms.adminAccess(capability, { anyScope })` | A boolean function | `access.admin` on the user collection |
@@ -230,6 +231,8 @@ permissionsPlugin(perms, {
 | `perms.snapshot(ctx)` | The user's effective capabilities as plain data | Passing them to the browser |
 
 Create access needs its own form because Payload treats a `Where` returned from create access as permission. `perms.crud` and `perms.can('<slug>:create')` use that form by themselves.
+
+Versions need their own form too. Payload leaves `readVersions` open to every logged-in user unless the collection sets it, and a `Where` for documents does not fit the versions collection. `perms.crud` sets it. If you write `access` by hand on a collection with versions, add `readVersions: perms.canReadVersions('<slug>:read')`.
 
 `ctx` is a `PayloadRequest` or `{ payload, user }`, so a job or a server component does not have to build a request:
 
@@ -340,13 +343,14 @@ These rules hold for REST, GraphQL and Local API calls with `overrideAccess: fal
 - A role declared `protected` keeps `*`, so one edit cannot lock every administrator out.
 - A user cannot add to a role, a user or a grant a capability they do not hold themselves. A team lead cannot hand out more than they hold in that team.
 - The `roles` and `capabilities` fields on a user can be written only by global holders of `permissions:manage-grants`, on create as well as on update.
+- A request without a logged-in user cannot create an account that carries roles or capabilities, except the first user of the admin panel. This closes Payload's `first-register` route on other user collections, which would otherwise store whatever the first visitor sends.
 - A capability the code does not define cannot be stored. One that is already stored and was later removed from the code grants nothing, and is reported through `onUnknownCapability`.
 
-The rules about system roles and about capabilities the code does not define also hold for Local API calls that override access. The others do not: server code that overrides access is trusted.
+The rules about system roles and about capabilities the code does not define also hold for Local API calls that override access, and the rule about anonymous requests holds for any code that handles such a REST or GraphQL request. The other rules do not: server code that overrides access is trusted. A sign-up endpoint that gives new accounts a role should use `defaultRole` or set the role in a `beforeChange` hook.
 
 Taking a capability away is not restricted. A manager can remove what they do not hold themselves.
 
-`superAdmin` is a way in that does not depend on stored data, for the day the roles are in a state nobody can fix from the admin panel:
+`superAdmin` is a way in that does not depend on stored data, for the day the roles are in a state nobody can fix from the admin panel. Judge the `user` it receives and not `req.user`, which can be somebody else who is reading that user's document:
 
 ```ts
 permissionsPlugin(perms, {

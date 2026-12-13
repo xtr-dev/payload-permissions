@@ -88,7 +88,7 @@ describe('writing within a scope', () => {
     expect((await rest(app, 'PATCH', `/posts/${pA.id}`, { body: { title: 'A2' }, token: scopedEditor.token })).status).toBe(200)
     expect(refused).toContain((await rest(app, 'PATCH', `/posts/${pB.id}`, { body: { title: 'hacked' }, token: scopedEditor.token })).status)
     await app.payload.update({ collection: 'posts', data: { title: 'hacked' }, where: { id: { exists: true } }, ...asUser(scopedEditor) })
-    await rest(app, 'PATCH', '/posts?where[id][exists]=true', { body: { title: 'hacked again' }, token: orgReader.token })
+    await rest(app, 'PATCH', '/posts?where[title][exists]=true', { body: { title: 'hacked again' }, token: orgReader.token })
     expect((await stored('posts', pB)).title).toBe('B')
     expect((await stored('posts', pNone)).title).toBe('None')
     await app.payload.update({ id: pA.id, collection: 'posts', data: { title: 'A' } })
@@ -98,7 +98,7 @@ describe('writing within a scope', () => {
     for (const body of [{ team: teamB.id }, { organisation: orgO2.id }, { team: teamB.id, title: 'moved' }]) {
       expect(refused).toContain((await rest(app, 'PATCH', `/posts/${pA.id}`, { body, token: scopedEditor.token })).status)
     }
-    await rest(app, 'PATCH', '/posts?where[id][exists]=true', { body: { team: teamB.id }, token: scopedEditor.token })
+    await rest(app, 'PATCH', '/posts?where[title][exists]=true', { body: { team: teamB.id }, token: scopedEditor.token })
     await expect(app.payload.update({ id: pA.id, collection: 'posts', data: { team: teamB.id }, ...asUser(scopedEditor) })).rejects.toThrow()
     const after = await stored('posts', pA)
     expect(after.team).toEqual(teamA.id)
@@ -109,7 +109,7 @@ describe('writing within a scope', () => {
     const mine = (await app.payload.create({ collection: 'posts', data: { team: teamA.id, title: 'Disposable' } })) as Doc
     expect((await rest(app, 'DELETE', `/posts/${mine.id}`, { token: scopedEditor.token })).status).toBe(200)
     expect(refused).toContain((await rest(app, 'DELETE', `/posts/${pB.id}`, { token: scopedEditor.token })).status)
-    await rest(app, 'DELETE', '/posts?where[id][exists]=true', { token: orgReader.token })
+    await rest(app, 'DELETE', '/posts?where[title][exists]=true', { token: orgReader.token })
     await rest(app, 'DELETE', `/posts?where[id][equals]=${pB.id}`, { token: scopedEditor.token })
     // A collaborator on pB may read and update it, and holds no delete.
     expect(refused).toContain((await rest(app, 'DELETE', `/posts/${pB.id}`, { token: collaborator.token })).status)
@@ -176,7 +176,7 @@ describe('the hooks on the scope fields', () => {
       expect(fromHook.json.errors[0].message).toMatch(/posts:create/)
       expect((await lax.payload.count({ collection: 'posts' })).totalDocs).toBe(1)
       const { docs } = await lax.payload.find({ collection: 'posts' })
-      for (const path of [`/posts/${docs[0].id}`, '/posts?where[id][exists]=true']) {
+      for (const path of [`/posts/${docs[0].id}`, '/posts?where[title][exists]=true']) {
         const moved = await rest(lax, 'PATCH', path, { body: { team: b.id }, token: user.token })
         expect(JSON.stringify(moved.json)).toMatch(/posts:update/)
       }

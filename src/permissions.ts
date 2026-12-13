@@ -162,6 +162,11 @@ export interface GrantResolver<TCapability extends string = string, TScope exten
 /** What the plugin tells the permissions object when it is added to a config. */
 export interface PermissionsBinding {
   fields: { capabilities: string; effective: string; roles: string }
+  /**
+   * For each group collection declared with `membersField`: the user collection that
+   * field points at.
+   */
+  memberCollections: Record<string, string>
   /** Slug of the grants collection, or `null` when the plugin does not store scoped grants. */
   grantsSlug: null | string
   onUnknownCapability: (info: { capabilities: string[]; payload: Payload; source: string }) => void
@@ -346,6 +351,11 @@ export class Permissions<
     const capabilities: string[] = [MANAGE_ROLES, MANAGE_GRANTS]
     const collections = new Map<string, NormalisedCollection>()
     for (const [slug, declaration] of Object.entries(definition.collections ?? {})) {
+      // `permissions:manage-roles` and `permissions:manage-grants` are built in. A
+      // collection of this name would make them look like its own capabilities.
+      if (slug === 'permissions') {
+        throw new Error('definePermissions: a collection named "permissions" cannot be declared.')
+      }
       const object: CollectionDeclarationObject = Array.isArray(declaration)
         ? { actions: declaration as readonly string[] }
         : (declaration as CollectionDeclarationObject)
@@ -710,6 +720,11 @@ export class Permissions<
       if (group.userField) {
         memberships.set(collection, relationIDs(valueAtPath(user, group.userField)))
       } else if (group.membersField) {
+        // The field holds ids of one user collection. A user of another collection
+        // with the same id is not a member.
+        if (this.bound.memberCollections[collection] !== user.collection) {
+          continue
+        }
         const { docs } = await payload.find({
           collection,
           depth: 0,
@@ -742,6 +757,9 @@ export class Permissions<
       return { branches: [{ [group.userField]: { in: groupIDs } }], ids: [] }
     }
     if (group.membersField) {
+      if (this.bound.memberCollections[collection] !== userCollection) {
+        return { branches: [], ids: [] }
+      }
       const { docs } = await payload.find({
         collection,
         depth: 0,
@@ -814,7 +832,12 @@ export class Permissions<
   }
 
   /** The constraint that limits a scoped holder to the documents they hold the capability for. */
-  private scopedWhere(effective: Effective, capability: string, slug: string): undefined | Where {
+  private scopedWhere(
+    effective: Effective,
+    capability: string,
+    slug: string,
+    versions = false,
+  ): undefined | Where {
     const collection = this.collections.get(slug)
     if (!collection) {
       return undefined
@@ -823,13 +846,15 @@ export class Permissions<
     for (const { collection: scopeCollection, field } of collection.scopeFields) {
       const ids = this.heldIDs(effective, scopeCollection, capability)
       if (ids.length > 0) {
-        branches.push({ [field]: { in: ids } })
+        // A version keeps the document's fields under `version`, and the document's id
+        // in `parent`. Its own `id` is the id of the version.
+        branches.push({ [versions ? `version.${field}` : field]: { in: ids } })
       }
     }
     if (collection.selfScoped) {
       const ids = this.heldIDs(effective, slug, capability)
       if (ids.length > 0) {
-        branches.push({ id: { in: ids } })
+        branches.push({ [versions ? 'parent' : 'id']: { in: ids } })
       }
     }
     if (branches.length === 0) {
@@ -926,6 +951,20 @@ export class Permissions<
     if (slug && capability === `${slug}:create`) {
       return this.canCreate(capability, options)
     }
+    return this.scopedAccess(capability, slug, false)
+  }
+
+  /**
+   * Access to the versions of a collection (`readVersions`) for one capability. It is
+   * `can` with the constraint written for the versions collection, where a document's
+   * fields are under `version` and its id is in `parent`. `can` itself must not be used
+   * there: its constraint would compare version ids with document ids.
+   */
+  canReadVersions(capability: TCapability, options?: AccessOptions): Access {
+    return this.scopedAccess(capability, this.collectionOf(capability, options), true)
+  }
+
+  private scopedAccess(capability: string, slug: string | undefined, versions: boolean): Access {
     return async ({ data, req }: AccessArgs) => {
       const effective = await this.effective(req)
       if (!effective.user) {
@@ -937,7 +976,7 @@ export class Permissions<
       if (!slug) {
         return false
       }
-      const where = this.scopedWhere(effective, capability, slug)
+      const where = this.scopedWhere(effective, capability, slug, versions)
       if (!where) {
         return false
       }
@@ -988,18 +1027,23 @@ export class Permissions<
 
   /**
    * Access functions for the declared actions of a collection among create, read,
-   * update and delete, ready to spread into the collection's `access`.
+   * update and delete, ready to spread into the collection's `access`. With a `read`
+   * action it also sets `readVersions`, which Payload would otherwise leave open to
+   * every logged-in user.
    */
-  crud(slug: TSlug): Partial<Record<CrudAction, Access>> {
+  crud(slug: TSlug): Partial<Record<'readVersions' | CrudAction, Access>> {
     const collection = this.collections.get(slug)
     if (!collection) {
       throw new Error(`perms.crud: "${slug}" is not declared in definePermissions.`)
     }
-    const access: Partial<Record<CrudAction, Access>> = {}
+    const access: Partial<Record<'readVersions' | CrudAction, Access>> = {}
     for (const action of CRUD_ACTIONS) {
       if (collection.actions.includes(action)) {
         access[action] = this.can(`${slug}:${action}` as TCapability)
       }
+    }
+    if (access.read) {
+      access.readVersions = this.canReadVersions(`${slug}:read` as TCapability)
     }
     return access
   }

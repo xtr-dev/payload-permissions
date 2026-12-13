@@ -233,6 +233,30 @@ describe('defaults for new users', () => {
       await other.stop()
     }
   })
+
+  it('refuses roles and capabilities from an anonymous first registration outside the admin collection', async () => {
+    // Payload's first-register route creates the first account of any auth collection
+    // with access control overridden and the visitor's own data.
+    const other = await startApp('guards-register', { options: { userCollections: ['users', 'customers'] } })
+    try {
+      const { docs } = await other.payload.find({ collection: 'roles', where: { key: { equals: 'admin' } } })
+      const account = { email: 'visitor@example.com', password: 'test-password' }
+      for (const extra of [{ capabilities: ['*'] }, { roles: [docs[0].id] }]) {
+        const response = await rest(other, 'POST', '/customers/first-register', { body: { ...account, ...extra } })
+        expect(response.status).toBe(403)
+      }
+      expect((await other.payload.count({ collection: 'customers' })).totalDocs).toBe(0)
+      // Without them the route works and gives the default role.
+      expect((await rest(other, 'POST', '/customers/first-register', { body: account })).status).toBe(200)
+      const { docs: customers } = await other.payload.find({ collection: 'customers', depth: 1 })
+      expect((customers[0].roles as Array<{ key: string }>).map((role) => role.key)).toEqual(['member'])
+      expect(customers[0].capabilities ?? []).toEqual([])
+      // Server code may still create such an account with a role.
+      await other.payload.create({ collection: 'customers', data: { email: 'seeded@example.com', password: 'test-password', roles: [docs[0].id] } })
+    } finally {
+      await other.stop()
+    }
+  })
 })
 
 describe('configuration mistakes', () => {
@@ -243,6 +267,25 @@ describe('configuration mistakes', () => {
     await expect(start({ defaultRole: undefined, systemRoles: [{ capabilities: [], key: 'a', protected: true }] })).rejects.toThrow(/must list/)
     await expect(start({ enforce: ['comments'] })).rejects.toThrow(/no actions declared/)
     await expect(start({ userCollections: ['people'] })).rejects.toThrow(/not in the config/)
+    // A scope field that can also hold documents of another collection would let
+    // their ids count as scopes.
+    await expect(
+      startApp('guards-bad', {
+        collections: (collections) =>
+          collections.map((collection) =>
+            collection.slug === 'posts'
+              ? {
+                  ...collection,
+                  fields: collection.fields.map((field) =>
+                    'name' in field && field.name === 'team'
+                      ? { name: 'team', type: 'relationship' as const, relationTo: ['teams', 'organisations'] }
+                      : field,
+                  ),
+                }
+              : collection,
+          ),
+      }),
+    ).rejects.toThrow(/must be a relationship to "teams" alone/)
   })
 })
 

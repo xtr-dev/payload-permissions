@@ -191,10 +191,11 @@ Which collection applies: the `collection` option when given, otherwise the coll
 | Operation | What Payload passes | What the check does |
 |---|---|---|
 | read, delete | no data | The table above. Payload applies the `Where`. |
+| readVersions | no data | The same decision, with the `Where` written for the versions collection: a scope field `team` becomes `version.team`, and the document's own id becomes `parent`. Payload has no default for this operation, so without a function every logged-in user reads all versions. |
 | update | incoming `data`, except for a bulk update in older Payload versions | The table above, and if `data` sets a scope field, every new value must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope they have no rights in. |
 | create | incoming `data` | Payload treats a `Where` from create access as "allowed", so the check never returns one. A scoped holder is allowed when the data names at least one scope and holds the capability in every scope it names. |
 
-`perms.crud(slug)` wires the right form to each operation. `perms.can(cap)` uses the create form when `cap` is the declared `<slug>:create`, and `perms.canCreate(cap)` forces it for other capabilities.
+`perms.crud(slug)` wires the right form to each operation, including `readVersions` when the collection declares `read`. `perms.canReadVersions(cap)` is the versions form by itself. `perms.can(cap)` uses the create form when `cap` is the declared `<slug>:create`, and `perms.canCreate(cap)` forces it for other capabilities.
 
 As a second check, the plugin adds a `beforeValidate` hook to the scope fields of every declared collection. It runs only when access control is not overridden, and does two things:
 
@@ -294,13 +295,19 @@ All guards run in hooks, so they hold for REST, GraphQL and the Local API with `
 | A scoped grant can be written only for a scope where the writer holds `permissions:manage-grants` (or globally), and may contain only what the writer holds in that scope or globally. The holder can be a user or a group. The check covers everything the grant contains after the write, so a manager cannot edit a grant that holds more than they do. | Access-controlled writes. |
 | A document cannot be created in, or moved into, a scope where the writer lacks the create or update capability of its collection. | Access-controlled writes, unless `scopeWriteChecks: false`. |
 | Grants are deleted with their holder or their scope document, and only once that delete has happened. A refused delete leaves them. | Every delete. |
+| A grant's scope must be one `{ relationTo, value }` in a scope collection. A list, a missing id or another collection is refused. Payload's validation accepts a list on such a field and the SQL adapters store its first entry. | Access-controlled writes. |
+| A role is named by its id exactly as stored. An id in another spelling that the database would still resolve (`"01"`, an ObjectId in capitals) is refused, because it cannot be looked up to see what the role contains. | Access-controlled writes. |
+| A capability list sent as one string is judged as a list of one. | Every write. |
+| A create over REST or GraphQL without a logged-in user cannot carry roles or capabilities, in any user collection but the admin panel's. Payload's `first-register` route exists for every auth collection, and creates the first account with access control overridden and the visitor's data. | Every such create. |
 | Nothing a scoped holder can write produces a global grant: global grants live on the user document, which the scoped form of `permissions:manage-grants` does not open. | By construction. |
 
 Removing is not guarded: a manager may take away a capability they do not hold. Within one scope, two managers can remove each other.
 
-`systemRoles` are created at start-up if missing. An existing role is left alone unless it is `codeOwned`. `defaultRole` is given to users created without roles. `firstUserRole` is given to the user created while the admin user collection (`config.admin.user`) is empty; first users of other user collections get the default role. The system roles are written before the host's own `onInit` runs, so a seed can create users.
+The plugin also refuses a configuration it cannot check safely: a `scopedBy` field, a group's `userField` or a group's `membersField` must be a relationship to exactly one collection (the scope collection, the group collection, and one user collection). The checks compare ids, and a field that can hold documents of two collections would let an id of one count as the other. A collection named `permissions` cannot be declared, since the built-in capabilities use that prefix.
 
-`superAdmin({ user, payload, req })` is the way back in when the stored data locks everyone out. The plugin calls it once per request.
+`systemRoles` are created at start-up if missing. An existing role is left alone unless it is `codeOwned`. `defaultRole` is given to users created without roles. `firstUserRole` is given to the user created while the admin user collection (`config.admin.user`) is empty; first users of other user collections get the default role. Users in the trash count as users. The system roles are written before the host's own `onInit` runs, so a seed can create users.
+
+`superAdmin({ user, payload, req })` is the way back in when the stored data locks everyone out. The plugin calls it once per request and user. It must judge `user`: when the plugin computes the `permissions` field of another user's document, `req` belongs to whoever is reading. The same holds for `groupsOf` and grant resolvers.
 
 ## Threat model
 
@@ -313,12 +320,16 @@ Removing is not guarded: a manager may take away a capability they do not hold. 
 - Lockout by mistake: deleting or re-keying a system role, removing the wildcard from a protected role.
 - Stale authority: a revoked capability stays usable for at most the documented bound.
 - Typos: a capability string that does not exist fails to compile.
-- Leaking the permission model: role capabilities and other users' grants are readable only by those who manage them.
+- Leaking the permission model: role capabilities and other users' grants are readable only by those who manage them. Role keys and labels are readable by every logged-in user of a user collection, for the role picker.
+- Reading old data through versions: `perms.crud` and `enforce` scope `readVersions` like `read`.
 
 **The plugin leaves to the host**
 
 - Putting `access` on every collection, global and custom endpoint. A collection with no access function is open to any logged-in user, as in any Payload app. The plugin changes access only on the collections named in `enforce`.
 - Code that calls the Local API with `overrideAccess: true`, including other plugins' endpoints that do so.
+- `readVersions` on collections whose access is written by hand: use `perms.canReadVersions`. `perms.can` would compare version ids with document ids there.
+- Trashed documents. Putting a user, a group or a scope document in Payload's trash runs no delete hook, so their grants stay until the document is deleted for good.
+- Emptying a scope field. A holder who may update a document may take it out of a scope, also out of every scope, after which only global holders reach it.
 - Authentication, sessions, API keys and password policy.
 - What `superAdmin` returns. If it trusts a field a user can edit, the user is a super admin.
 - Host hooks that set or change a scope field after access control has run. The plugin's checks see the data the client sent.

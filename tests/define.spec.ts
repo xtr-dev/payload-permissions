@@ -28,9 +28,10 @@ describe('definePermissions', () => {
     )
   })
 
-  it('builds access only for the declared CRUD actions', () => {
-    expect(Object.keys(perms.crud('tags')).sort()).toEqual(['create', 'read'])
-    expect(Object.keys(perms.crud('notes'))).toEqual(['read'])
+  it('builds access only for the declared actions among create, read, update and delete', () => {
+    // `readVersions` comes with `read`: Payload leaves it open to every logged-in user otherwise.
+    expect(Object.keys(perms.crud('tags')).sort()).toEqual(['create', 'read', 'readVersions'])
+    expect(Object.keys(perms.crud('notes')).sort()).toEqual(['read', 'readVersions'])
   })
 
   it('accepts declared capabilities and rejects others at compile time', () => {
