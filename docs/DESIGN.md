@@ -192,7 +192,7 @@ Which collection applies: the `collection` option when given, otherwise the coll
 |---|---|---|
 | read, delete | no data | The table above. Payload applies the `Where`. |
 | readVersions | no data | The same decision, with the `Where` written for the versions collection: a scope field `team` becomes `version.team`, and the document's own id becomes `parent`. Payload has no default for this operation, so without a function every logged-in user reads all versions. |
-| update | incoming `data`, except for a bulk update in older Payload versions | The table above, and if `data` sets a scope field, every new value must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope they have no rights in. |
+| update | incoming `data`, except for a bulk update on Payload 3.50.0 (see "Supported Payload versions") | The table above, and if `data` sets a scope field, every new value must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope they have no rights in. |
 | create | incoming `data` | Payload treats a `Where` from create access as "allowed", so the check never returns one. A scoped holder is allowed when the data names at least one scope and holds the capability in every scope it names. |
 
 `perms.crud(slug)` wires the right form to each operation, including `readVersions` when the collection declares `read`. `perms.canReadVersions(cap)` is the versions form by itself. `perms.can(cap)` uses the create form when `cap` is the declared `<slug>:create`, and `perms.canCreate(cap)` forces it for other capabilities.
@@ -202,7 +202,7 @@ As a second check, the plugin adds a `beforeValidate` hook to the scope fields o
 - On create, it refuses a non-global holder unless at least one scope on the document is one where they hold `<slug>:create`.
 - On update, it refuses a value that adds a scope where the user does not hold `<slug>:update` (in that scope or globally).
 
-The hook exists for two reasons. A collection whose access was not built with `perms.crud` (a hand-written function, or `perms.can` with another capability) cannot be used to put a document into a scope the user has no rights in. And the update access function does not see the incoming data on every route of every supported Payload version, so the move check cannot live there alone. `scopeWriteChecks: false` on a collection leaves the hook out, for a host whose own access decides who may write where.
+The hook exists for two reasons. A collection whose access was not built with `perms.crud` (a hand-written function, or `perms.can` with another capability) cannot be used to put a document into a scope the user has no rights in. And the update access function does not see the incoming data on every route of every supported Payload version (a bulk update on 3.50.0 passes none), so the move check cannot live there alone. Restoring a version is an update too, and the hook is what judges it. `scopeWriteChecks: false` on a collection leaves the hook out, for a host whose own access decides who may write where.
 
 Both checks see the data as the client sent it, with field defaults applied. A host hook that sets or changes a scope field later in the operation runs after them and has to make its own check with `perms.has`.
 
@@ -343,6 +343,7 @@ The plugin also refuses a configuration it cannot check safely: a `scopedBy` fie
 - Typos: a capability string that does not exist fails to compile.
 - Leaking the permission model: role capabilities and other users' grants are readable only by those who manage them. Role keys and labels are readable by every logged-in user of a user collection, for the role picker.
 - Reading old data through versions: `perms.crud` and `enforce` scope `readVersions` like `read`.
+- Writing old data back through a version restore: Payload runs the field hooks and field access of an update on it, so the scope, role and grant rules apply to what the restore would store.
 
 **The plugin leaves to the host**
 
@@ -392,9 +393,14 @@ Choose multi-tenant alone when every user of a tenant may do the same things. Ch
 
 ## Supported Payload versions
 
-The peer range is `^3.41.0`, higher than the `^3.37.0` of the other xtr.dev plugins. Before 3.41.0, updating a text field with many values to an empty list leaves the stored values in place on SQLite and Postgres. Capability lists are such fields, so on those versions the last capability could not be taken from a role, a user or a grant.
+The peer range is `^3.50.0`, higher than the `^3.37.0` of the other xtr.dev plugins. Two things set it:
 
-Two differences between Payload versions shaped the hooks:
+- **Version restore.** From 3.50.0, `restoreVersion` runs the field `beforeValidate` hooks and field access of an update on the version it writes back. Before that it checked update access without data and wrote the old version straight to the database, so none of the plugin's write rules saw it. Run on 3.49.1: a scoped holder restores a version and moves the document into a scope where they hold nothing, a user without `permissions:manage-grants` restores their own old roles, and the same for a role's capabilities and a grant, when the host turned versions on for those collections. `tests/restore.spec.ts` covers the four cases and fails on 3.49.1.
+- **Emptying a capability list.** Before 3.41.0, updating a text field with many values to an empty list leaves the stored values in place on SQLite and Postgres, so the last capability could not be taken from a role, a user or a grant.
 
-- A bulk update passes the incoming data to update access in current versions and did not in older ones. The move check is therefore also a field hook.
-- `beforeDelete` hooks ran before the access check of a delete by id in older versions. The grants of a deleted document are therefore only looked up there, and deleted in `afterDelete`.
+Two things that Payload 3.50.0 does differently from 3.96.0 shaped the hooks, and both are tested on both versions:
+
+- A bulk update (`PATCH /api/<collection>?where=…`) does not pass the incoming data to update access on 3.50.0, and does on 3.96.0. The move check is therefore also a field hook. Where only the hook sees the move, Payload reports the refusal per document and answers `400`; where the access function sees it, the answer is `403`.
+- On 3.50.0 the `beforeDelete` hooks of a delete by id run before the document is looked up with the constraint that delete access returned, so they also run for a delete that is then refused. The grants of a deleted document are therefore only looked up there, and deleted in `afterDelete`.
+
+The plugin's own collections get a `readVersions` function (`permissions:manage-roles` for roles, `permissions:manage-grants` held everywhere for grants). It matters only when a host turns versions on for them through `roles.overrides` or `grants.overrides`: Payload would otherwise let every logged-in user read every old version.

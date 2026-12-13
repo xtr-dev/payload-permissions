@@ -26,7 +26,7 @@ env:
   # The oldest Payload the library supports; keep equal to the lower bound of
   # peerDependencies.payload in package.json. The "oldest supported Payload" jobs install
   # it over the locked versions.
-  MIN_PAYLOAD_VERSION: 3.41.0
+  MIN_PAYLOAD_VERSION: 3.50.0
 
 jobs:
   check:

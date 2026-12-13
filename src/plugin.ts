@@ -436,6 +436,10 @@ export const permissionsPlugin =
         // Labels and keys are needed by the role picker on a user or grant. What a role
         // allows is behind the field access of `capabilities`.
         read: ({ req }) => Boolean(req.user && userCollections.includes(req.user.collection)),
+        // Only matters when a host turns versions on through `roles.overrides`. Payload
+        // would otherwise let every logged-in user read them, and an old version of a
+        // role is of no use to somebody who cannot restore it.
+        readVersions: perms.can(manageRoles),
         update: perms.can(manageRoles),
       },
       admin: {
@@ -734,9 +738,8 @@ export const permissionsPlugin =
                 pagination: false,
                 req,
                 // Users in the trash count: a collection whose users were all trashed
-                // is not a new installation. Payload versions without a trash ignore
-                // the option, and their types do not know it.
-                ...({ trash: true } as object),
+                // is not a new installation.
+                trash: true,
               })
               if (docs.length === 0) {
                 key = options.firstUserRole
@@ -820,6 +823,12 @@ export const permissionsPlugin =
             create: grantsWrite,
             delete: grantsWrite,
             read: perms.anyOf(grantsWrite, ownGrants),
+            // Only matters when a host turns versions on through `grants.overrides`.
+            // Payload would otherwise let every logged-in user read every version of
+            // every grant. The constraints of `read` are written for the grants
+            // themselves and do not fit the versions collection, so versions are for
+            // those who manage grants everywhere.
+            readVersions: perms.can(manageGrants),
             update: grantsWrite,
           },
           admin: {
@@ -956,8 +965,9 @@ export const permissionsPlugin =
      * They are looked up before the delete, because on the SQL adapters the database
      * clears the reference when the document goes and they could not be found
      * afterwards. They are deleted after it, because `beforeDelete` also runs for a
-     * delete that access control then refuses (in older Payload versions before the
-     * access constraint is applied), and an attempt must not cost anybody their grants.
+     * delete that access control then refuses (Payload 3.50 runs the hook before it
+     * applies the constraint that delete access returned), and an attempt must not cost
+     * anybody their grants.
      */
     const doomedGrants = new WeakMap<PayloadRequest, Map<string, DocumentID[]>>()
 
@@ -1027,9 +1037,9 @@ export const permissionsPlugin =
       // repeat the judgement for every write under access control, for two reasons.
       // A collection whose access was written by hand, or with the wrong helper, must
       // not become a way to put a document in a scope the user has no rights in. And
-      // Payload does not hand the incoming data to update access on every route in
-      // every version (a bulk update gets none in older ones), so the access function
-      // alone cannot be relied on to see a move.
+      // Payload does not hand the incoming data to update access on every route: a
+      // bulk update gets none on Payload 3.50, and a version restore gets none on any
+      // version, so the access function alone cannot be relied on to see a move.
       // They are `beforeValidate` hooks because that is the stage at which Payload tells
       // a field hook whether access control is overridden.
       if (
