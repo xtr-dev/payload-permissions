@@ -9,9 +9,13 @@ This document describes how `@xtr-dev/payload-permissions` decides whether a use
 | Capability | A string the code checks, such as `posts:update` or `reports:export`. The set is fixed in code by `definePermissions`. |
 | Wildcard | The capability `*`. A grant that contains it satisfies every check within the grant's scope. |
 | Role | A document in the roles collection: a key, a label and a list of capabilities. Roles are data, edited in the admin panel. |
-| Grant | Roles and capabilities given to one user within one scope. |
+| Grant | Roles and capabilities given to one holder within one scope. |
+| Holder | Who a grant is given to: a user, or a group. |
+| Group | A document of a collection the host declares under `groups`, such as a team. Every member of the group holds the grants the group holds. |
 | Scope | Where a grant holds: everywhere (global), or one document. |
 | Scope type | A name the host gives to a collection whose documents other documents belong to, such as `team` for the `teams` collection. |
+
+A group says who holds a grant, and a scope says where it holds. One collection can be both: a team can hold a grant on a workspace (the team is the holder), and a user can hold a grant in a team (the team is the scope). The two declarations are separate, and neither implies the other.
 
 ## Data model
 
@@ -34,16 +38,16 @@ The plugin adds two collections and three fields.
 | `capabilities` | text, many values | Capabilities granted directly, globally. |
 | `permissions` | json, virtual | The user's effective capabilities, computed on read. See "The effective set on the user document". |
 
-**Grants collection** (slug `permission-grants` by default), one document per user and scope
+**Grants collection** (slug `permission-grants` by default), one document per holder and scope
 
 | Field | Type | Notes |
 |---|---|---|
-| `user` | relationship to the auth collections (polymorphic) | Who holds the grant. |
+| `holder` | relationship to the user collections and the group collections (polymorphic) | Who holds the grant. |
 | `scope` | relationship to every scope collection and every collection with document grants (polymorphic) | The one document the grant holds in. Required. |
 | `roles` | relationship to roles, many | |
 | `capabilities` | text, many values | |
 
-A global grant is the `roles` and `capabilities` fields on the user. A scoped grant is a document in the grants collection. Both become the same thing in memory, `{ scope, capabilities }`, and every check runs over that one list. There is no second mechanism for document-level access: a grant on a single post is a grant whose scope is that post.
+A global grant is the `roles` and `capabilities` fields on the user. A scoped grant is a document in the grants collection. A grant held by a group counts for each of its members. All of them become the same thing in memory, `{ scope, capabilities }`, and every check runs over that one list. There is no second mechanism for document-level access: a grant on a single post is a grant whose scope is that post.
 
 ### Why scoped grants are a collection and not an array on the user
 
@@ -52,11 +56,12 @@ A global grant is the `roles` and `capabilities` fields on the user. A scoped gr
 | Who holds X in team T | Query into array rows on every user document. Works, but on SQL the polymorphic scope sits in a relationship table keyed to array rows. | A query on the grants collection by `scope`, then users by id. |
 | Managing the members of one team | Open each user in turn. | A join field on the team lists its grants, and a team manager can be given access to exactly those documents. |
 | Access for a team manager | Field-level access on one array inside the user document. A manager of team A would need update access to the user document itself. | Collection access with a `Where` on `scope`. The user document stays out of it. |
-| Deleting a team or a user | Rewrite every user that mentions the team. | Delete the grants with that scope or user. |
+| Deleting a team or a user | Rewrite every user that mentions the team. | Delete the grants with that scope or holder. |
+| A group as holder | Not possible: the array is on a user. | The `holder` field points at the group. |
 | Many grants per user | Every read of the user loads all rows. | Loaded once per request, only when a check needs them. |
 | Reading a user's grants | Already on `req.user`, no query. | One query per request, on first use. |
 
-The array wins only on the last line. The plugin accepts that query for the other five.
+The array wins only on the last line. The plugin accepts that query for the other six.
 
 ### A host that already has memberships
 
@@ -74,6 +79,36 @@ grantResolvers: [
 ```
 
 Resolver grants are merged with stored grants before any check. A resolver may also implement `holders`, which `usersWhere` calls to find users by scope and capability. Without it, `usersWhere` reports only the holders it finds in the plugin's own storage. Setting `grants: false` removes the grants collection altogether for hosts that resolve everything themselves.
+
+### Groups as holders
+
+```ts
+definePermissions({
+  scopes: { workspace: { collection: 'workspaces' } },
+  groups: { team: { collection: 'teams', userField: 'teams' } },
+  collections: { documents: { actions: ['read', 'update'], scopedBy: { workspace: 'workspace' } } },
+})
+```
+
+A grant whose `holder` is a team gives every member of that team its roles and capabilities in the grant's scope. Exactly one of three options says who the members are:
+
+| Option | Membership is | Cost per request that makes a check |
+|---|---|---|
+| `userField` | a relationship field on the user that lists the user's groups | None. The field is on `req.user`. |
+| `membersField` | a relationship field on the group that lists its users | One query on the group collection. |
+| `groupsOf` | a function that returns the user's group ids | Whatever the function does. It is called once. |
+
+The grants of the user and of all their groups are then read in one query. Membership is read for every request and is not cached between requests, so a user removed from a group loses its grants on their next request, on every instance.
+
+Rules that follow from the model:
+
+- Granting to a group needs the same as granting to a user: `permissions:manage-grants` in the grant's scope (or globally), and every capability the grant contains. Who the holder is does not change what the writer needs.
+- A grant held by a group is always scoped. A group cannot hold a global role, because global roles are fields on a user document.
+- The plugin does not guard the membership itself. Whoever may edit the membership field (`teams` on the user, `members` on the team) can add a user to a group and so give them what the group holds. That field needs access rules from the host, as strict as the grants the groups hold. `perms.canField('permissions:manage-grants')` is one way to write them.
+- Being a member of a group gives no rights over the group. Declare the collection under `scopes` as well, and grant in that scope, to let somebody manage a team.
+- Deleting a group deletes the grants it holds. Deleting a user or a scope document does the same for theirs.
+- `usersWhere` includes the members of groups that hold the capability, for `userField` and `membersField` groups. For `groupsOf` groups it needs the inverse function `membersOf`, and leaves those members out without it.
+- Users can read their own grants. They cannot read the grants of their groups unless they manage grants in the scope; the capabilities still show in their effective set.
 
 ### Capabilities are stored as text
 
@@ -106,15 +141,27 @@ How a document maps to scopes:
 |---|---|
 | `scopedBy: { team: 'team' }` | the document's `team` field holds S (S is a team). Fields with many values count if any value is S. |
 | the collection is itself a scope type (`teams`) | the document is S. Nothing to declare. |
+| `scopedBy: { folder: ['folder', 'ancestors'] }` | any of the listed fields holds S. |
 | `documentGrants: true` | the document is S. This is the "owner or collaborator on this one document" case. `creatorCapabilities` gives the creating user such a grant. |
 
 A wildcard in a scoped grant means every capability within that scope and nothing outside it.
 
-### Hierarchy
+### A grant reaches only the documents that carry its scope
 
-Version 1 has no parent relation between scope types. A grant in an organisation does not reach the teams of that organisation by itself. A host that needs this declares both scopes on the collection (`scopedBy: { team: 'team', organisation: 'organisation' }`) and fills the `organisation` field from the team in a hook.
+A grant in an organisation covers the documents whose own `organisation` field (declared in `scopedBy`) holds that organisation, and the organisation document itself. It does not reach the teams of the organisation, or the posts of those teams, because they belong to it. Version 1 has no parent relation between scope types and no inheritance.
 
-The design leaves room for it: a scope type could take `parent: { organisation: 'organisation' }`, and the `Where` builder would add `{ 'team.organisation': { in: [...] } }` next to the direct constraint. The stored data would not change.
+A host that wants an organisation grant to cover a collection opts in for that collection: it declares `scopedBy: { organisation: 'organisation' }` there and keeps the field filled, for instance from the team in a hook. A collection without the field is out of reach of every organisation grant.
+
+### Sharing a container or one document
+
+The usual way to give access is to share something with a user or a team, and both cases are a grant:
+
+- A workspace or folder is a scope type. `scopedBy: { workspace: 'workspace' }` puts documents in it, and a grant with the workspace as scope and a user or team as holder shares it.
+- One document is shared by a grant whose scope is that document, on a collection with `documentGrants: true`.
+
+Nested folders work without a parent relation when each document stores the folders above it. The dev app does this: `scopedBy: { folder: ['folder', 'ancestors'] }`, where `ancestors` is a relationship field with many values that a hook fills from the folder's parents and that no client may write. A grant on a folder then covers the documents in it and in the folders below it, in one indexed query. The cost is the host's: moving a folder means rewriting `ancestors` on the documents below it.
+
+Creating inside a sub-folder is the one place this recipe needs more. The create check looks at what the client sent, and the client names only the direct folder, where the user may hold nothing. The host sets `scopeWriteChecks: false` on that collection and writes its own create access, which walks up from the named folder and asks `perms.has` for each one. `dev/fixture.ts` shows it.
 
 ## The check
 
@@ -144,12 +191,17 @@ Which collection applies: the `collection` option when given, otherwise the coll
 | Operation | What Payload passes | What the check does |
 |---|---|---|
 | read, delete | no data | The table above. Payload applies the `Where`. |
-| update | incoming `data` | The table above, and if `data` sets a scope field, every new value must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope they have no rights in. |
+| update | incoming `data`, except for a bulk update in older Payload versions | The table above, and if `data` sets a scope field, every new value must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope they have no rights in. |
 | create | incoming `data` | Payload treats a `Where` from create access as "allowed", so the check never returns one. A scoped holder is allowed when the data names at least one scope and holds the capability in every scope it names. |
 
 `perms.crud(slug)` wires the right form to each operation. `perms.can(cap)` uses the create form when `cap` is the declared `<slug>:create`, and `perms.canCreate(cap)` forces it for other capabilities.
 
-As a second check, the plugin adds a `beforeValidate` hook to the first scope field of every declared collection that lists the `create` action. It runs only when access control is not overridden, and refuses a create by a non-global holder unless at least one scope on the document is one where they hold `<slug>:create`. It exists for collections whose create access was not built with `perms.crud`: a hand-written function, or `perms.can` with another capability, cannot be used to put a document into a scope the user has no rights in.
+As a second check, the plugin adds a `beforeValidate` hook to the scope fields of every declared collection. It runs only when access control is not overridden, and does two things:
+
+- On create, it refuses a non-global holder unless at least one scope on the document is one where they hold `<slug>:create`.
+- On update, it refuses a value that adds a scope where the user does not hold `<slug>:update` (in that scope or globally).
+
+The hook exists for two reasons. A collection whose access was not built with `perms.crud` (a hand-written function, or `perms.can` with another capability) cannot be used to put a document into a scope the user has no rights in. And the update access function does not see the incoming data on every route of every supported Payload version, so the move check cannot live there alone. `scopeWriteChecks: false` on a collection leaves the hook out, for a host whose own access decides who may write where.
 
 Both checks see the data as the client sent it, with field defaults applied. A host hook that sets or changes a scope field later in the operation runs after them and has to make its own check with `perms.has`.
 
@@ -212,14 +264,17 @@ Payload's `admin.hidden` receives only the user and must answer synchronously, s
 
 | Data | Where it lives | Freshness |
 |---|---|---|
-| Roles | One in-memory copy per Payload instance | Reloaded when older than `roleCacheTtlMs` (default 5000). A role write on the same instance drops the copy at once. |
+| Roles | One in-memory copy per Payload instance | Reloaded when older than `roleCacheTtlMs` (default 5000). A role write on the same instance drops the copy. Inside a transaction the roles are read through the transaction and the copy is neither used nor replaced. |
 | The user's `roles` and `capabilities` | On `req.user`, which Payload loads for every request | Always current. |
-| The user's scoped grants | Loaded on the first check of a request | Current as of that request. |
+| The user's group memberships | Read on the first check of a request | Current as of that request. |
+| The grants of the user and their groups | Loaded on the first check of a request | Current as of that request. |
 | The effective set | Memoised per request (or per `{ payload, user }` object) | Lives as long as the request. |
 
-Cost: a request that makes no check pays nothing. A request that makes any number of checks pays one grants query, and one roles query if the roles copy has expired. With `grants: false` and no resolver, checks are query-free.
+Cost: a request that makes no check pays nothing. A request that makes any number of checks pays one grants query, one query per group type declared with `membersField`, and one roles query if the roles copy has expired. With `grants: false` and no resolver, checks are query-free.
 
-**The bound.** After a role is changed on one instance, every other instance stops honouring the old capabilities at most `roleCacheTtlMs` later, plus the duration of requests already in flight. `roleCacheTtlMs: 0` reloads roles on every request that makes a check, which makes the bound one request. Changes to a user's own roles, direct capabilities and scoped grants take effect on that user's next request on every instance, since none of them are cached across requests.
+**The bound.** After a role is changed on one instance, every other instance stops honouring the old capabilities at most `roleCacheTtlMs` later, plus the duration of requests already in flight. `roleCacheTtlMs: 0` reloads roles on every request that makes a check, which makes the bound one request. Changes to a user's own roles, direct capabilities, group memberships and scoped grants take effect on that user's next request on every instance, since none of them are cached across requests.
+
+The same-instance case has one gap. Payload runs `afterChange` hooks before it commits, so the instance that wrote a role can reload its copy from another request before the commit lands and keep the old roles for one more TTL. The bound above still holds.
 
 A version stamp was considered and dropped. Comparing a stamp costs the same one query as loading the roles, which are few, and a stamp built from `updatedAt` can miss a write when the instances' clocks differ.
 
@@ -236,12 +291,14 @@ All guards run in hooks, so they hold for REST, GraphQL and the Local API with `
 | A user cannot add to a role a capability they do not hold globally. | Access-controlled writes. |
 | A user cannot give another user (or themselves) a role or direct capability containing something they do not hold globally. | Access-controlled writes. |
 | The `roles` and `capabilities` fields on a user are writable, on create and on update, only by global holders of `permissions:manage-grants`, and readable only by them and by the user concerned. | Field access. |
-| A scoped grant can be written only for a scope where the writer holds `permissions:manage-grants` (or globally), and may contain only what the writer holds in that scope or globally. | Access-controlled writes. |
+| A scoped grant can be written only for a scope where the writer holds `permissions:manage-grants` (or globally), and may contain only what the writer holds in that scope or globally. The holder can be a user or a group. The check covers everything the grant contains after the write, so a manager cannot edit a grant that holds more than they do. | Access-controlled writes. |
+| A document cannot be created in, or moved into, a scope where the writer lacks the create or update capability of its collection. | Access-controlled writes, unless `scopeWriteChecks: false`. |
+| Grants are deleted with their holder or their scope document, and only once that delete has happened. A refused delete leaves them. | Every delete. |
 | Nothing a scoped holder can write produces a global grant: global grants live on the user document, which the scoped form of `permissions:manage-grants` does not open. | By construction. |
 
 Removing is not guarded: a manager may take away a capability they do not hold. Within one scope, two managers can remove each other.
 
-`systemRoles` are created at start-up if missing. An existing role is left alone unless it is `codeOwned`. `defaultRole` is given to users created without roles. `firstUserRole` is given to the user created while the collection is empty.
+`systemRoles` are created at start-up if missing. An existing role is left alone unless it is `codeOwned`. `defaultRole` is given to users created without roles. `firstUserRole` is given to the user created while the admin user collection (`config.admin.user`) is empty; first users of other user collections get the default role. The system roles are written before the host's own `onInit` runs, so a seed can create users.
 
 `superAdmin({ user, payload, req })` is the way back in when the stored data locks everyone out. The plugin calls it once per request.
 
@@ -265,6 +322,8 @@ Removing is not guarded: a manager may take away a capability they do not hold. 
 - Authentication, sessions, API keys and password policy.
 - What `superAdmin` returns. If it trusts a field a user can edit, the user is a super admin.
 - Host hooks that set or change a scope field after access control has run. The plugin's checks see the data the client sent.
+- Group membership. Whoever can write the membership field can hand out what the group holds, and the plugin puts no guard on it.
+- Collections with `scopeWriteChecks: false`: their own access decides who may create and move documents.
 - The admin panel: `hidden` and the client hook decide what is shown, never what is allowed.
 - Rate limiting, audit storage (the plugin calls `onChange`; keeping the record is the host's) and database-level security.
 - Globals. Version 1 has helpers that work in a global's `access`, but declares no capabilities for globals by itself; use custom capabilities.
@@ -287,7 +346,9 @@ Choose multi-tenant alone when every user of a tenant may do the same things. Ch
 
 ## What version 1 does not do
 
-- No parent relation between scope types (see Hierarchy).
+- No parent relation between scope types and no inheritance between scopes (see "A grant reaches only the documents that carry its scope").
+- No global roles for a group. Group grants are scoped.
+- No guard on group membership edits.
 - No deny rules. Capabilities only add.
 - No conditions on grants other than scope (no expiry, no "own documents only"; write a `Where` and combine it with `anyOf`).
 - No capabilities generated for collections or globals the host did not list.
@@ -295,3 +356,12 @@ Choose multi-tenant alone when every user of a tenant may do the same things. Ch
 - No push invalidation between instances; the bound is the TTL.
 - No admin screen beyond Payload's own collection views and the capability picker.
 - The client provider reports the capability set; it does not evaluate a document against `scopedBy`.
+
+## Supported Payload versions
+
+The peer range is `^3.41.0`, higher than the `^3.37.0` of the other xtr.dev plugins. Before 3.41.0, updating a text field with many values to an empty list leaves the stored values in place on SQLite and Postgres. Capability lists are such fields, so on those versions the last capability could not be taken from a role, a user or a grant.
+
+Two differences between Payload versions shaped the hooks:
+
+- A bulk update passes the incoming data to update access in current versions and did not in older ones. The move check is therefore also a field hook.
+- `beforeDelete` hooks ran before the access check of a delete by id in older versions. The grants of a deleted document are therefore only looked up there, and deleted in `afterDelete`.

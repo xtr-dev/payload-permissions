@@ -213,9 +213,15 @@ describe('defaults for new users', () => {
     expect((await storedUser(member)).roles).toEqual([roleID.member])
   })
 
-  it('gives the first user of an empty collection the first-user role', async () => {
-    const other = await startApp('guards-first', { options: { firstUserRole: 'admin' } })
+  it('gives the first user of the empty admin collection the first-user role', async () => {
+    const other = await startApp('guards-first', {
+      options: { firstUserRole: 'admin', userCollections: ['users', 'customers'] },
+    })
     try {
+      // The first account of a collection that is not the admin panel's does not count.
+      const customer = await other.payload.create({ collection: 'customers', data: { email: 'customer@example.com', password: 'test-password' } })
+      const storedCustomer = await other.payload.findByID({ id: customer.id, collection: 'customers', depth: 1 })
+      expect((storedCustomer.roles as Array<{ key: string }>).map((role) => role.key)).toEqual(['member'])
       const first = await other.payload.create({ collection: 'users', data: { email: 'first@example.com', password: 'test-password' } })
       const second = await other.payload.create({ collection: 'users', data: { email: 'second@example.com', password: 'test-password' } })
       const key = async (user: Record<string, unknown>) =>

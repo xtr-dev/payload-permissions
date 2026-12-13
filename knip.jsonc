@@ -8,7 +8,9 @@
     // Payload loads this through PAYLOAD_CONFIG_PATH and the `@payload-config` alias.
     "dev/payload.config.ts",
     // Next.js App Router files, loaded by file name convention.
-    "dev/app/**/{layout,page,not-found,route}.{ts,tsx}"
+    "dev/app/**/{layout,page,not-found,route}.{ts,tsx}",
+    // The README's code blocks. Most of them are exported only to be type-checked.
+    "tests/recipes/readme.ts"
   ],
   // `src` is the published code, marked with `!` so that `knip --production` looks at
   // nothing else.

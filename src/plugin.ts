@@ -79,7 +79,11 @@ export interface PermissionsPluginOptions<
    * the plugins that add those collections.
    */
   enforce?: readonly string[]
-  /** The role (by key) given to the user created while the collection has no users. */
+  /**
+   * The role (by key) given to the user created while the admin user collection
+   * (`config.admin.user`) is empty. First users of other user collections get the
+   * default role.
+   */
   firstUserRole?: string
   /** Sources of grants besides the plugin's own storage. */
   grantResolvers?: GrantResolver<TCapability, TScope>[]
@@ -180,7 +184,8 @@ export const permissionsPlugin =
   (incoming: Config): Config => {
     const messages: PermissionMessages = { ...defaultMessages, ...options.messages }
     const rolesSlug = options.roles?.slug ?? 'roles'
-    const userCollections = [...(options.userCollections ?? [incoming.admin?.user ?? 'users'])]
+    const adminUserCollection = incoming.admin?.user ?? 'users'
+    const userCollections = [...(options.userCollections ?? [adminUserCollection])]
     const fields = {
       capabilities: options.userFields?.capabilities ?? 'capabilities',
       effective: options.userFields?.effective ?? 'permissions',
@@ -589,7 +594,10 @@ export const permissionsPlugin =
               return data
             }
             let key = options.defaultRole
-            if (options.firstUserRole) {
+            // Only in the collection whose users log in to the admin panel. In any other
+            // user collection, such as one for customers who register themselves, the
+            // first account would otherwise receive what is usually the administrator role.
+            if (options.firstUserRole && collection.slug === adminUserCollection) {
               // Not `count`: without a filter MongoDB answers it with an estimate, which
               // it refuses to give inside the transaction this create runs in.
               const { docs } = await req.payload.find({

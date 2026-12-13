@@ -2,9 +2,10 @@ import type { Access, SanitizedCollectionConfig } from 'payload'
 
 import { lexicalEditor } from '@payloadcms/richtext-lexical'
 import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
-import { buildConfig } from 'payload'
+import { BasePayload, buildConfig } from 'payload'
 import { describe, expect, it } from 'vitest'
 
+import { quickStart, scoped, scopedConfig, share } from './recipes/readme.js'
 import { enforced, perms, plugins } from './recipes/siblings.js'
 
 describe('recipes for the sibling plugins', () => {
@@ -42,6 +43,54 @@ describe('recipes for the sibling plugins', () => {
     for (const slug of enforced) {
       expect(collection(slug).access.update.constructor.name, slug).toBe('AsyncFunction')
       expect(await refusesAnonymous(collection(slug).access.delete), slug).toBe(true)
+    }
+  })
+})
+
+describe('the examples of the README', () => {
+  it('build, and the sharing example gives a team member the workspace and a user the post', async () => {
+    await buildConfig({
+      ...quickStart,
+      db: testDatabaseAdapter({ name: 'readme-quick' }),
+      secret: 'test-secret-key',
+      typescript: { autoGenerate: false },
+    })
+    const payload = await new BasePayload().init({
+      config: await buildConfig({
+        ...scopedConfig,
+        db: testDatabaseAdapter({ name: 'readme-scoped' }),
+        secret: 'test-secret-key',
+        typescript: { autoGenerate: false },
+      }),
+    })
+    try {
+      const create = (collection: string, data: object) =>
+        payload.create({ collection, data }) as Promise<{ id: number | string } & Record<string, unknown>>
+      const team = await create('teams', { name: 'Web' })
+      const workspace = await create('workspaces', { name: 'Handbook' })
+      const other = await create('workspaces', { name: 'Finance' })
+      await create('documents', { title: 'Welcome', workspace: workspace.id })
+      await create('documents', { title: 'Budget', workspace: other.id })
+      const post = await create('posts', { title: 'Draft', team: team.id })
+      await create('posts', { title: 'Other' })
+      const member = await create('users', { email: 'member@example.com', password: 'test-password', teams: [team.id] })
+      const guest = await create('users', { email: 'guest@example.com', password: 'test-password' })
+      await share(payload, { post: post.id, team: team.id, user: guest.id, workspace: workspace.id })
+
+      const as = async (user: { id: number | string }) => ({
+        overrideAccess: false,
+        user: { ...(await payload.findByID({ id: user.id, collection: 'users', depth: 0 })), collection: 'users' },
+      })
+      const titles = async (collection: string, user: { id: number | string }) =>
+        (await payload.find({ collection, ...(await as(user)) })).docs.map((doc) => doc.title)
+      expect(await titles('documents', member)).toEqual(['Welcome'])
+      expect(await titles('posts', guest)).toEqual(['Draft'])
+      await expect(titles('documents', guest)).rejects.toThrow(/not allowed/i)
+      await expect(titles('posts', member)).rejects.toThrow(/not allowed/i)
+      expect(await scoped.has({ payload, user: (await as(guest)).user }, 'posts:read', { doc: post })).toBe(true)
+      expect(await scoped.has({ payload, user: (await as(guest)).user }, 'posts:update', { doc: post })).toBe(false)
+    } finally {
+      await payload.db.destroy?.()
     }
   })
 })
