@@ -141,7 +141,7 @@ Never pass data from a request body into `roles` or `capabilities`. The plugin c
 
 - Local API calls outside a request, such as a seed script or a job, can create accounts with any role.
 - A logged-in user who holds `permissions:manage-grants` everywhere can create an account with the roles and capabilities they hold themselves.
-- The first user of the admin panel's own collection can be registered with roles.
+- The first user of the admin panel's own collection can be registered with roles and capabilities, and gets `firstUserRole` in addition.
 - A create with empty `roles` and `capabilities` passes.
 
 ## A way back in

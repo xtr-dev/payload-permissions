@@ -65,7 +65,11 @@ export interface PermissionsPluginOptions<
     /** The admin navigation group of the roles and grants collections. */
     group?: string
   }
-  /** The role (by key) given to a user who is created without any role. */
+  /**
+   * The role (by key) given to a user who is created without any role, in every user
+   * collection. The first user of the admin panel's collection gets `firstUserRole`
+   * instead when that is set.
+   */
   defaultRole?: string
   /**
    * The endpoint that returns the current user's effective capabilities for the client
@@ -82,9 +86,12 @@ export interface PermissionsPluginOptions<
    */
   enforce?: readonly string[]
   /**
-   * The role (by key) given to the user created while the admin user collection
-   * (`config.admin.user`) is empty. First users of other user collections get the
-   * default role.
+   * The role (by key) given to the user created while the admin panel's user collection
+   * (`config.admin.user`) is empty, in addition to any roles sent with that create: the
+   * create-first-user screen shows the roles field, and whatever is picked there the
+   * installation needs an administrator. A Local API call that names roles itself, such
+   * as a seed script, gets exactly the roles it names. First users of other user
+   * collections get the default role.
    */
   firstUserRole?: string
   /** Sources of grants besides the plugin's own storage. */
@@ -722,10 +729,34 @@ export const permissionsPlugin =
           // Runs after the field access and field hooks above, so a role put here is
           // the plugin's own choice and not something the client asked for.
           async ({ data, operation, req }) => {
-            if (operation !== 'create' || idList(data[fields.roles]).length > 0) {
+            if (operation !== 'create') {
               return data
             }
-            let key = options.defaultRole
+            const given: unknown[] = Array.isArray(data[fields.roles])
+              ? data[fields.roles]
+              : data[fields.roles] === undefined || data[fields.roles] === null
+                ? []
+                : [data[fields.roles]]
+            const named = idList(given).length > 0
+            // Server code that names the roles of the account it creates outside any
+            // request, such as a seed script, gets exactly those: a demo account that a
+            // seed happens to create first must not become an administrator.
+            if (named && req.payloadAPI === 'local') {
+              return data
+            }
+            const roleID = async (key: string): Promise<DocumentID | undefined> => {
+              const {
+                docs: [role],
+              } = await req.payload.find({
+                collection: rolesSlug,
+                depth: 0,
+                limit: 1,
+                overrideAccess: true,
+                req,
+                where: { key: { equals: key } },
+              })
+              return role?.id
+            }
             // Only in the collection whose users log in to the admin panel. In any other
             // user collection, such as one for customers who register themselves, the
             // first account would otherwise receive what is usually the administrator role.
@@ -744,22 +775,21 @@ export const permissionsPlugin =
                 trash: true,
               })
               if (docs.length === 0) {
-                key = options.firstUserRole
+                // The role is added to what the create-first-user screen of the admin
+                // panel sent, and does not depend on it: that screen shows the roles
+                // field, and somebody who picks another role there would otherwise
+                // leave the installation without an administrator.
+                const first = await roleID(options.firstUserRole)
+                if (first !== undefined && !idList(given).includes(String(first))) {
+                  data[fields.roles] = [...given, first]
+                }
+                return data
               }
             }
-            if (key) {
-              const {
-                docs: [role],
-              } = await req.payload.find({
-                collection: rolesSlug,
-                depth: 0,
-                limit: 1,
-                overrideAccess: true,
-                req,
-                where: { key: { equals: key } },
-              })
-              if (role) {
-                data[fields.roles] = [role.id]
+            if (!named && options.defaultRole) {
+              const fallback = await roleID(options.defaultRole)
+              if (fallback !== undefined) {
+                data[fields.roles] = [fallback]
               }
             }
             return data

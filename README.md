@@ -183,7 +183,7 @@ These steps add the plugin to a new Payload application made with `create-payloa
 
    The plugin adds the `roles` collection and three fields on `users`. On SQLite that is the tables `roles`, `roles_texts`, `users_rels` and `users_texts`. In development the SQLite and Postgres adapters apply the change when the application starts, and MongoDB needs no migration. Where you deploy with migrations, create and run one: `pnpm payload migrate:create add_permissions`, then `pnpm payload migrate`.
 
-6. Start the application with `pnpm dev`, open `http://localhost:3000/admin` and create the first user. Because of `firstUserRole`, this user gets the Administrator role. The panel now has a **Roles** collection with the two roles, and every user has a **Roles** and a **Capabilities** field.
+6. Start the application with `pnpm dev`, open `http://localhost:3000/admin` and create the first user. Because of `firstUserRole`, this user gets the Administrator role. The form also shows a **Roles** and a **Capabilities** field. You can leave them empty or fill them in: the Administrator role is added either way. The **Roles** list stays on "Loading..." on this screen, because the admin panel loads its options only for a logged-in user. The panel now has a **Roles** collection with the two roles, and every user has a **Roles** and a **Capabilities** field.
 
 7. In the admin panel, create a post, and create a second user, `writer@example.com`, without a role.
 
@@ -220,7 +220,7 @@ A **role** is a document in the `roles` collection. Administrators edit roles in
 Three options decide which roles exist and who gets one:
 
 - `systemRoles` lists roles that must exist. They are created when Payload starts and they are missing. After that an administrator's edits are kept, a system role cannot be deleted, and its key cannot change. With `codeOwned: true`, the capabilities are written from the option on every start and cannot be edited. With `protected: true`, the role must list `*` and keeps it.
-- `firstUserRole` names the role for the user created while the admin panel's user collection is empty.
+- `firstUserRole` names the role for the user created while the admin panel's user collection is empty. That user gets it in addition to any roles picked on the create-first-user screen, so the first account is an administrator whatever the form said. The one exception is server code: a Local API call outside a request that names roles itself, such as a seed script, gets exactly those roles.
 - `defaultRole` names the role for every other user who is created without a role, in every user collection.
 
 Both names must be keys of `systemRoles`.
@@ -597,7 +597,7 @@ Endpoints of another plugin make their own checks, and some call the Local API w
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `systemRoles` | `SystemRole[]`: `{ key, capabilities, label?, description?, protected?, codeOwned? }` | `[]` | Roles that must exist. See [Capabilities and roles](#capabilities-and-roles). `label` defaults to the key |
-| `firstUserRole` | `string` | none | Key of the role for the first user of the admin panel's user collection |
+| `firstUserRole` | `string` | none | Key of the role the first user of the admin panel's user collection gets, in addition to roles sent with the create |
 | `defaultRole` | `string` | none | Key of the role for a user created without a role |
 | `userCollections` | `string[]` | `[admin.user]`, which is `['users']` unless your config sets it | The auth collections whose users can hold roles and grants. Users of other auth collections hold nothing |
 | `enforce` | `string[]` | `[]` | Declared collections on which the plugin puts `perms.crud(slug)` itself, replacing `create`, `read`, `update`, `delete` and `readVersions`. See [docs/recipes.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/recipes.md#collections-without-an-access-option) |

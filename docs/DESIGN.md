@@ -344,7 +344,25 @@ Removing is not guarded: a manager may take away a capability they do not hold. 
 
 The plugin also refuses a configuration it cannot check safely: a `scopedBy` field, a group's `userField` or a group's `membersField` must be a relationship to exactly one collection (the scope collection, the group collection, and one user collection). The checks compare ids, and a field that can hold documents of two collections would let an id of one count as the other. A collection named `permissions` cannot be declared, since the built-in capabilities use that prefix.
 
-`systemRoles` are created at start-up if missing. An existing role is left alone unless it is `codeOwned`. `defaultRole` is given to users created without roles. `firstUserRole` is given to the user created while the admin user collection (`config.admin.user`) is empty; first users of other user collections get the default role. Users in the trash count as users. The system roles are written before the host's own `onInit` runs, so a seed can create users.
+`systemRoles` are created at start-up if missing. An existing role is left alone unless it is `codeOwned`. `defaultRole` is given to users created without roles.
+
+`firstUserRole` is given to the user created while the admin panel's user collection (`config.admin.user`) is empty:
+
+| The create | Roles stored |
+|---|---|
+| Over REST or GraphQL (the create-first-user screen posts to `first-register`), roles empty | `firstUserRole` |
+| The same, with other roles picked | Those roles and `firstUserRole` |
+| The same, with `firstUserRole` itself picked | `firstUserRole`, once |
+| The same, with capabilities picked | `firstUserRole`. The capabilities are stored as sent |
+| Local API outside a request, without roles or with an empty list | `firstUserRole` |
+| Local API outside a request, with roles named | Exactly those roles |
+| Any create in another user collection | As for every user: the default role when none is given |
+
+On Payload 3.96 the roles picker of that screen does not load its options, because the admin panel fetches them only for a logged-in user, so in practice a role reaches `first-register` only from a hand-made request. The capabilities picker does work there. The rule does not depend on either.
+
+The role is added and does not replace what was picked, because the option exists so that a new installation has an administrator, and the create-first-user screen shows the roles field: a first user who picked only "Editor" there would leave nobody who can edit roles, with `superAdmin` or the database as the only way back. Server code that names roles is left alone for the reason the guards trust it elsewhere: it is the host's own code saying which roles an account has, and a seed script that happens to create a demo account first must not turn it into an administrator. The same seed without roles on its first user still gets the role, so a seed can create the administrator without looking up a role id.
+
+Whether the collection is empty is read just before the write, without a lock, as Payload's own `first-register` does. Two first registrations that arrive together can both be stored and both get the role. Users in the trash count as users: a collection whose users were all trashed is not a new installation. The system roles are written before the host's own `onInit` runs, so a seed can create users.
 
 `superAdmin({ user, payload, req })` is the way back in when the stored data locks everyone out. The plugin calls it once per request and user. It must judge `user`: when the plugin computes the `permissions` field of another user's document, `req` belongs to whoever is reading. The same holds for `groupsOf` and grant resolvers.
 
