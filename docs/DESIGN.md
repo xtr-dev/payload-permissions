@@ -117,7 +117,7 @@ A select field would give the admin panel its picker for free. On Postgres, Payl
 - A write that adds a capability the code does not define is refused.
 - A stored capability the code no longer defines is ignored by checks, kept in the database, and reported through `onUnknownCapability` (the default logs a warning): for a role each time the roles are loaded, and for a user's own `capabilities`, the grants they hold and the grants a resolver returns for them on each request of that user that makes a check. `source` names the role, the user, the grant document or the resolver by its position in `grantResolvers`.
 
-The admin panel gets its picker from a field component in the `./admin` entry.
+The admin panel gets its picker from a field component in the `./admin` entry. A cell component in the same entry shows the list in list views, where Payload's default cell would print the stored array as JSON.
 
 ## Scopes
 

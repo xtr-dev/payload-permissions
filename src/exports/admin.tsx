@@ -1,8 +1,8 @@
 'use client'
 
-import type { TextFieldClientProps } from 'payload'
+import type { DefaultCellComponentProps, TextFieldClientProps } from 'payload'
 
-import { SelectInput, useField } from '@payloadcms/ui'
+import { DefaultCell, SelectInput, useField } from '@payloadcms/ui'
 
 interface CapabilitiesFieldProps extends TextFieldClientProps {
   /** The capabilities the code defines, passed by the plugin. */
@@ -25,18 +25,39 @@ export const CapabilitiesField = ({ field, options, path, readOnly }: Capabiliti
   ]
 
   return (
-    <SelectInput
-      description={field.admin?.description}
-      hasMany
-      label={field.label}
-      name={path}
-      onChange={(next) => setValue(Array.isArray(next) ? next.map((option) => String(option.value)) : [])}
-      options={all}
-      path={path}
-      readOnly={readOnly}
-      required={field.required}
-      showError={showError}
-      value={selected}
-    />
+    <div className="permissions-capabilities">
+      {/*
+        Payload cuts the label of a selected value off at 150 pixels, which is shorter
+        than `permissions:manage-grants`. Its rule is in a cascade layer, so this one
+        wins without `!important`. The label still shortens with an ellipsis when the
+        field itself is narrower than the name.
+      */}
+      <style>{'.permissions-capabilities .multi-value-label { max-width: none; }'}</style>
+      <SelectInput
+        description={field.admin?.description}
+        hasMany
+        label={field.label}
+        name={path}
+        onChange={(next) => setValue(Array.isArray(next) ? next.map((option) => String(option.value)) : [])}
+        options={all}
+        path={path}
+        readOnly={readOnly}
+        required={field.required}
+        showError={showError}
+        value={selected}
+      />
+    </div>
   )
+}
+
+/**
+ * Cell component for a capability list in the list views of the admin panel. Payload's
+ * default cell prints a text field with many values as JSON, `["posts:read","posts:update"]`.
+ * This hands the same cell the capabilities as one text, separated by commas, so that the
+ * link to the document, the placeholder for an empty value and the styling stay Payload's.
+ */
+export const CapabilitiesCell = (props: DefaultCellComponentProps) => {
+  const list: unknown = props.cellData
+  const text = Array.isArray(list) ? list.map(String).join(', ') : typeof list === 'string' ? list : ''
+  return <DefaultCell {...props} cellData={text as never} />
 }

@@ -81,8 +81,10 @@ node --input-type=module --eval '
     }
   }
   const adminSource = await readFile(join(packageDirectory, packageJson.exports["./admin"].import), "utf8")
-  if (!adminSource.includes("CapabilitiesField")) {
-    throw new Error("The admin entry point does not contain CapabilitiesField")
+  for (const name of ["CapabilitiesField", "CapabilitiesCell"]) {
+    if (!adminSource.includes(name)) {
+      throw new Error(`The admin entry point does not contain ${name}`)
+    }
   }
 
   // Both browser entry points must still start with the directive that makes a bundler

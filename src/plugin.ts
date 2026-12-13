@@ -59,9 +59,10 @@ export interface PermissionsPluginOptions<
 > {
   admin?: {
     /**
-     * Shows capability lists as a picker in the admin panel. It is a custom field
-     * component, so the host's import map must be regenerated. `false` leaves the
-     * plain tag input of a text field.
+     * Shows capability lists as a picker in the admin panel, and as comma-separated
+     * text in list views. Both are custom components, so the host's import map must be
+     * regenerated. `false` leaves the plain tag input of a text field, and list views
+     * then show the list as JSON.
      * @default true
      */
     capabilityPicker?: boolean
@@ -360,6 +361,7 @@ export const permissionsPlugin =
       ...(pickerEnabled
         ? {
             components: {
+              Cell: '@xtr-dev/payload-permissions/admin#CapabilitiesCell',
               Field: {
                 clientProps: {
                   options: [WILDCARD, ...perms.capabilities].map((value) => ({ label: value, value })),
