@@ -1071,8 +1071,9 @@ export const permissionsPlugin =
       collections,
       endpoints,
       onInit: async (payload) => {
-        await incoming.onInit?.(payload)
+        // The roles first: the host's own onInit may create users, who need them.
         await syncSystemRoles(payload)
+        await incoming.onInit?.(payload)
       },
     }
   }

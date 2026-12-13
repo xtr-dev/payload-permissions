@@ -1,0 +1,21 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
+  // The package entry points (`.`, `./client`, `./admin`) come from `exports` in
+  // package.json, the test files and the global setup from vitest.config.ts, and the
+  // shell script from the `test:pack` script. Only the dev app needs to be listed: it
+  // lives in dev/, where knip's Next.js plugin does not look.
+  "entry": [
+    // Payload loads this through PAYLOAD_CONFIG_PATH and the `@payload-config` alias.
+    "dev/payload.config.ts",
+    // Next.js App Router files, loaded by file name convention.
+    "dev/app/**/{layout,page,not-found,route}.{ts,tsx}"
+  ],
+  // `src` is the published code, marked with `!` so that `knip --production` looks at
+  // nothing else.
+  "project": ["src/**/*.{ts,tsx}!", "tests/**/*.{ts,tsx}", "dev/**/*.{ts,tsx,js,mjs}", "*.{js,ts}"],
+  "ignoreDependencies": [
+    // No script runs it. It is installed so that editors format with the version and the
+    // .prettierrc.json of this repository.
+    "prettier"
+  ]
+}

@@ -11,7 +11,7 @@ type DocumentID = number | string
 const CRUD_ACTIONS = ['create', 'read', 'update', 'delete'] as const
 type CrudAction = (typeof CRUD_ACTIONS)[number]
 
-export interface CollectionDeclarationObject<TScope extends string = string> {
+interface CollectionDeclarationObject<TScope extends string = string> {
   /** Action names; each becomes the capability `<slug>:<action>`. */
   actions: readonly string[]
   /**
@@ -83,7 +83,7 @@ export interface GroupDeclaration {
   userField?: string
 }
 
-export interface PermissionsDefinition<
+interface PermissionsDefinition<
   TCollections extends Record<string, CollectionDeclaration<keyof TScopes & string>>,
   TCustom extends readonly string[],
   TScopes extends Record<string, ScopeTypeDeclaration>,
@@ -129,7 +129,7 @@ export interface Grant<TCapability extends string = string, TScope extends strin
   scope?: { collection: string; id: DocumentID } | { readonly [K in TScope]?: DocumentID } | null
 }
 
-export interface GrantResolverArgs {
+interface GrantResolverArgs {
   payload: Payload
   /** Present when the check was made with a request. */
   req?: PayloadRequest

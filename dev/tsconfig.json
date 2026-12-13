@@ -1,0 +1,55 @@
+{
+  "extends": "../tsconfig.json",
+  "exclude": [],
+  "include": [
+    "**/*.js",
+    "**/*.jsx",
+    "**/*.mjs",
+    "**/*.cjs",
+    "**/*.ts",
+    "**/*.tsx",
+    "next.config.mjs",
+    ".next/types/**/*.ts"
+  ],
+  "compilerOptions": {
+    "baseUrl": "./",
+    "rootDir": "../",
+    // NodeNext is what makes Turbopack resolve the plugin source's `./x.js`
+    // import specifiers to their `.ts` files: it only applies TypeScript's
+    // extension rewriting when the app's tsconfig uses node16/nodenext
+    // resolution, and has no extensionAlias option like webpack's.
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "paths": {
+      "@payload-config": [
+        "./payload.config.ts"
+      ],
+      "@xtr-dev/payload-permissions": [
+        "../src/index.ts"
+      ],
+      "@xtr-dev/payload-permissions/client": [
+        "../src/exports/client.tsx"
+      ],
+      "@xtr-dev/payload-permissions/admin": [
+        "../src/exports/admin.tsx"
+      ]
+    },
+    "noEmit": true,
+    "emitDeclarationOnly": false,
+    "declaration": false,
+    "declarationMap": false,
+    "allowJs": true,
+    "incremental": true,
+    // Without this the build info lands in the inherited outDir, as
+    // dist/dev/tsconfig.tsbuildinfo, and `pnpm build` after a dev type-check
+    // would pack it into the published tarball.
+    "tsBuildInfoFile": "./tsconfig.tsbuildinfo",
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ]
+  }
+}
