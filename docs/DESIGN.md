@@ -298,7 +298,7 @@ All guards run in hooks, so they hold for REST, GraphQL and the Local API with `
 | A grant's scope must be one `{ relationTo, value }` in a scope collection. A list, a missing id or another collection is refused. Payload's validation accepts a list on such a field and the SQL adapters store its first entry. | Access-controlled writes. |
 | A role is named by its id exactly as stored. An id in another spelling that the database would still resolve (`"01"`, an ObjectId in capitals) is refused, because it cannot be looked up to see what the role contains. | Access-controlled writes. |
 | A capability list sent as one string is judged as a list of one. | Every write. |
-| A create over REST or GraphQL without a logged-in user cannot carry roles or capabilities, in any user collection but the admin panel's. Payload's `first-register` route exists for every auth collection, and creates the first account with access control overridden and the visitor's data. | Every such create. |
+| A create over REST or GraphQL without a logged-in user cannot carry non-empty roles or capabilities, in any user collection but the admin panel's. It gets `403` (`messages.anonymousGrant`). Payload's `first-register` route exists for every auth collection, and creates the first account with access control overridden and the visitor's data. A host endpoint that calls `payload.create({ req, overrideAccess: true })` looks the same and is refused too. The check is a field `beforeValidate` hook, so a role set later by a collection `beforeValidate` or `beforeChange` hook is stored. | Every create that carries such a request. |
 | Nothing a scoped holder can write produces a global grant: global grants live on the user document, which the scoped form of `permissions:manage-grants` does not open. | By construction. |
 
 Removing is not guarded: a manager may take away a capability they do not hold. Within one scope, two managers can remove each other.
@@ -317,6 +317,7 @@ The plugin also refuses a configuration it cannot check safely: a `scopedBy` fie
 - A scoped holder reading, updating or deleting outside their scopes, creating a document in a scope they do not hold, or moving a document into one.
 - Reading a gated field directly, through GraphQL, or through population of a related document (`depth`).
 - Escalation: granting what you do not hold, editing a role you hold to add capabilities, turning a scoped grant into a global one.
+- Self-assigned roles at sign-up: an anonymous REST or GraphQL create that carries roles or capabilities, through Payload's `first-register` route or a host endpoint that passes the request on.
 - Lockout by mistake: deleting or re-keying a system role, removing the wildcard from a protected role.
 - Stale authority: a revoked capability stays usable for at most the documented bound.
 - Typos: a capability string that does not exist fails to compile.
@@ -333,6 +334,7 @@ The plugin also refuses a configuration it cannot check safely: a `scopedBy` fie
 - Authentication, sessions, API keys and password policy.
 - What `superAdmin` returns. If it trusts a field a user can edit, the user is a super admin.
 - Host hooks that set or change a scope field after access control has run. The plugin's checks see the data the client sent.
+- Sign-up endpoints that call `payload.create` without `req`. That is a Local API call outside a request, which the plugin trusts like a seed script, so request data passed into `roles` or `capabilities` there is stored. The README's "Public sign-up" section shows a hook that replaces both fields.
 - Group membership. Whoever can write the membership field can hand out what the group holds, and the plugin puts no guard on it.
 - Collections with `scopeWriteChecks: false`: their own access decides who may create and move documents.
 - The admin panel: `hidden` and the client hook decide what is shown, never what is allowed.

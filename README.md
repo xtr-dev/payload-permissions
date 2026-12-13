@@ -15,6 +15,7 @@ Status: not released yet. The API can still change before version 1.
 - [Combining rules](#combining-rules)
 - [Admin panel and browser](#admin-panel-and-browser)
 - [Roles, guards and the audit hook](#roles-guards-and-the-audit-hook)
+- [Public sign-up](#public-sign-up)
 - [Caching](#caching)
 - [With the other xtr.dev plugins](#with-the-other-xtrdev-plugins)
 - [What the plugin does not do](#what-the-plugin-does-not-do)
@@ -343,10 +344,10 @@ These rules hold for REST, GraphQL and Local API calls with `overrideAccess: fal
 - A role declared `protected` keeps `*`, so one edit cannot lock every administrator out.
 - A user cannot add to a role, a user or a grant a capability they do not hold themselves. A team lead cannot hand out more than they hold in that team.
 - The `roles` and `capabilities` fields on a user can be written only by global holders of `permissions:manage-grants`, on create as well as on update.
-- A request without a logged-in user cannot create an account that carries roles or capabilities, except the first user of the admin panel. This closes Payload's `first-register` route on other user collections, which would otherwise store whatever the first visitor sends.
+- A request without a logged-in user cannot create an account that carries roles or capabilities, except the first user of the admin panel. [Public sign-up](#public-sign-up) explains the rule and how to give new accounts a role.
 - A capability the code does not define cannot be stored. One that is already stored and was later removed from the code grants nothing, and is reported through `onUnknownCapability`.
 
-The rules about system roles and about capabilities the code does not define also hold for Local API calls that override access, and the rule about anonymous requests holds for any code that handles such a REST or GraphQL request. The other rules do not: server code that overrides access is trusted. A sign-up endpoint that gives new accounts a role should use `defaultRole` or set the role in a `beforeChange` hook.
+The rules about system roles and about capabilities the code does not define also hold for Local API calls that override access, and the rule about requests without a logged-in user holds for any code that handles such a REST or GraphQL request. The other rules do not: server code that overrides access is trusted.
 
 Taking a capability away is not restricted. A manager can remove what they do not hold themselves.
 
@@ -373,6 +374,98 @@ permissionsPlugin(perms, {
 ```
 
 The error texts are English. `messages` replaces any of them with a function that receives the request, which is where a translation goes.
+
+## Public sign-up
+
+Read this if visitors can create their own account in a user collection, such as `customers`.
+
+### What is refused
+
+The plugin refuses a create when all of these are true:
+
+1. It arrives over REST or GraphQL.
+2. Nobody is logged in.
+3. Its data has a non-empty `roles` or `capabilities`.
+4. The collection is a user collection other than the admin panel's (`config.admin.user`).
+
+The client gets status `403` with the message `Roles and capabilities cannot be set without being logged in.` Replace the text with `messages.anonymousGrant`.
+
+The rule also applies when your own endpoint calls `payload.create({ req, overrideAccess: true })`. Payload has a `first-register` route on every auth collection. While the collection is empty, that route creates the account with access overridden and with the data as the visitor sent it. To the plugin, your endpoint and that route look the same: a request, no user, access overridden. Without the rule, the first visitor of an empty `customers` collection could give themselves `*`.
+
+### Giving new accounts a role
+
+Do not send the role with the data. Use one of two ways.
+
+`defaultRole` gives the role to every user created without one, in every user collection:
+
+```ts
+permissionsPlugin(perms, {
+  defaultRole: 'customer',
+  systemRoles: [
+    { capabilities: ['*'], key: 'admin', protected: true },
+    { capabilities: ['posts:read'], key: 'customer' },
+  ],
+  userCollections: ['users', 'customers'],
+})
+```
+
+A hook on the collection sets the role on the server, when the role depends on the collection or on something else you can check there:
+
+```ts
+/** Gives every account that signs up by itself the customer role, whatever the request said. */
+const giveCustomerRole: CollectionBeforeChangeHook = async ({ data, operation, req }) => {
+  if (operation === 'create' && !req.user) {
+    const { docs } = await req.payload.find({
+      collection: 'roles',
+      depth: 0,
+      limit: 1,
+      req,
+      where: { key: { equals: 'customer' } },
+    })
+    // Assign, do not add to what is there: `data` can hold what the client sent.
+    data.roles = docs.map((role) => role.id)
+    data.capabilities = []
+  }
+  return data
+}
+
+const signUp: Endpoint = {
+  handler: async (req) => {
+    const body = (await req.json?.()) as { email?: string; password?: string }
+    const customer = await req.payload.create({
+      collection: 'customers',
+      // Only the fields a visitor may choose. Never spread the request body in here.
+      data: { email: body.email, password: body.password },
+      overrideAccess: true,
+      req,
+    })
+    return Response.json({ id: customer.id }, { status: 201 })
+  },
+  method: 'post',
+  path: '/sign-up',
+}
+
+const Customers: CollectionConfig = {
+  slug: 'customers',
+  auth: true,
+  endpoints: [signUp],
+  fields: [],
+  hooks: { beforeChange: [giveCustomerRole] },
+}
+```
+
+The hook works because the plugin looks at `roles` and `capabilities` when Payload validates the fields, which is before the collection's hooks run. A collection `beforeValidate` hook works the same way. Do not set the role in a `beforeValidate` hook of another field: Payload runs the field hooks of a document side by side, so the plugin's check may or may not see the value.
+
+### Request data and `roles`
+
+Never pass data from a request body into `roles` or `capabilities`. The plugin catches it only when the create carries the request. If your endpoint calls `payload.create` without `req`, Payload treats the call as server code outside any request, and the plugin does too: whatever the endpoint puts in `roles` is stored. The hook above still protects such an endpoint, because it replaces both fields.
+
+### What the rule leaves alone
+
+- Local API calls outside a request, such as a seed script or a job, can create accounts with any role.
+- A logged-in user who holds `permissions:manage-grants` can create an account with the roles and capabilities they hold themselves.
+- The first user of the admin panel's own collection can still be registered with roles.
+- A create with empty `roles` and `capabilities` passes.
 
 ## Caching
 

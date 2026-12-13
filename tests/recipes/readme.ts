@@ -3,7 +3,7 @@
  * covers them. tests/recipes.spec.ts builds the config. When a block changes in the
  * README, change it here too.
  */
-import type { CollectionConfig, Config, Payload, PayloadRequest } from 'payload'
+import type { CollectionBeforeChangeHook, CollectionConfig, Config, Endpoint, Payload, PayloadRequest } from 'payload'
 
 import { definePermissions, type InferCapability, permissionsPlugin } from '../../src/index.js'
 
@@ -157,6 +157,58 @@ export const checks = async (req: PayloadRequest, teamID: number | string, post:
     collection: 'users',
     where: await scoped.usersWhere(req.payload, 'posts:update', { scope: { team: teamID } }),
   })
+}
+
+// --- Public sign-up ----------------------------------------------------------------
+
+export const signUpWithDefaultRole = permissionsPlugin(perms, {
+  defaultRole: 'customer',
+  systemRoles: [
+    { capabilities: ['*'], key: 'admin', protected: true },
+    { capabilities: ['posts:read'], key: 'customer' },
+  ],
+  userCollections: ['users', 'customers'],
+})
+
+/** Gives every account that signs up by itself the customer role, whatever the request said. */
+export const giveCustomerRole: CollectionBeforeChangeHook = async ({ data, operation, req }) => {
+  if (operation === 'create' && !req.user) {
+    const { docs } = await req.payload.find({
+      collection: 'roles',
+      depth: 0,
+      limit: 1,
+      req,
+      where: { key: { equals: 'customer' } },
+    })
+    // Assign, do not add to what is there: `data` can hold what the client sent.
+    data.roles = docs.map((role) => role.id)
+    data.capabilities = []
+  }
+  return data
+}
+
+export const signUp: Endpoint = {
+  handler: async (req) => {
+    const body = (await req.json?.()) as { email?: string; password?: string }
+    const customer = await req.payload.create({
+      collection: 'customers',
+      // Only the fields a visitor may choose. Never spread the request body in here.
+      data: { email: body.email, password: body.password },
+      overrideAccess: true,
+      req,
+    })
+    return Response.json({ id: customer.id }, { status: 201 })
+  },
+  method: 'post',
+  path: '/sign-up',
+}
+
+export const Customers: CollectionConfig = {
+  slug: 'customers',
+  auth: true,
+  endpoints: [signUp],
+  fields: [],
+  hooks: { beforeChange: [giveCustomerRole] },
 }
 
 // --- Combining rules ---------------------------------------------------------------
