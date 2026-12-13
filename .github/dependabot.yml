@@ -1,0 +1,75 @@
+# Dependabot configuration for this repository.
+#
+# Security updates arrive as one pull request for all packages that have an open alert,
+# instead of one pull request per package. Version updates run weekly; minor and patch
+# releases of development tools share one pull request.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    # payload and the @payloadcms/* packages are pinned to one exact version in
+    # package.json and Payload refuses to start unless all of them are on that same
+    # version. Dependabot raises only `payload` itself, even with the packages in one
+    # group, so its pull request can never pass. Version updates of these packages are
+    # therefore made by hand, all together. Listing every update type keeps this to
+    # version updates: security updates for these packages still arrive.
+    ignore:
+      - dependency-name: payload
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: '@payloadcms/*'
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      # TypeScript majors. Lint runs through typescript-eslint, which comes in with
+      # @payloadcms/eslint-config, and no typescript-eslint release accepts TypeScript 7
+      # (8.75.0 declares typescript <6.1.0): `pnpm lint` fails at load. Lift this when
+      # @payloadcms/eslint-config ships a typescript-eslint whose peer range includes the
+      # new major.
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
+      # ESLint majors. @payloadcms/eslint-config (up to 3.28.0) pins eslint 9 and a
+      # typescript-eslint from before ESLint 10: on ESLint 10 `pnpm lint` fails with
+      # "scopeManager.addGlobals is not a function". Lift this when
+      # @payloadcms/eslint-config supports the new major.
+      - dependency-name: eslint
+        update-types:
+          - version-update:semver-major
+      # @types/node stays on the major of the Node version CI runs (22), so that the
+      # typecheck rejects Node APIs that do not exist there. Raise it by hand when the
+      # Node version in ci.yml moves; do not lift this.
+      - dependency-name: '@types/node'
+        update-types:
+          - version-update:semver-major
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+      # Minor and patch releases of development tools in one pull request. A major release
+      # of a tool gets a pull request of its own, because it needs its changelog read.
+      development:
+        applies-to: version-updates
+        dependency-type: development
+        update-types:
+          - minor
+          - patch
+
+  # The actions the workflows in .github/workflows use.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns:
+          - '*'
