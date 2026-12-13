@@ -219,7 +219,7 @@ await perms.has(ctx, 'posts:update', { doc, collection: 'posts' }) // globally, 
 await perms.has(ctx, 'posts:read', { anyScope: true })          // globally, or in any scope at all
 ```
 
-`ctx` is a `PayloadRequest` or `{ payload, user }`. Both are first-class: the second form does not build a request.
+`ctx` is a `PayloadRequest` or `{ payload, user }`. The second form builds no request, so a job or a server component can use it as it is.
 
 ### Combinators
 
