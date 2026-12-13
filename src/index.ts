@@ -5,12 +5,16 @@ export type {
   AccessOptions,
   CheckContext,
   CollectionDeclaration,
+  Effective,
   Grant,
   GrantResolver,
   GroupDeclaration,
+  GroupMembershipArgs,
   HasOptions,
   InferCapability,
   Permissions,
+  PermissionsBinding,
+  RoleCatalogue,
   ScopeTypeDeclaration,
 } from './permissions.js'
 export { permissionsPlugin } from './plugin.js'

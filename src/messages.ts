@@ -13,7 +13,10 @@ export interface PermissionMessages {
   codeOwnedRole: (args: { key: string; req?: PayloadRequest }) => string
   /** The scope of a grant is not one document of a collection that grants can be scoped to. */
   invalidScope: (args: { req?: PayloadRequest }) => string
-  /** The writer holds the capability in none of the scopes the document is in. */
+  /**
+   * On create: the writer holds the capability in none of the scopes the document is
+   * in. On update: the write adds a scope where the writer does not hold it.
+   */
   outsideScope: (args: { capability: string; req?: PayloadRequest }) => string
   /** A write tried to take the wildcard away from a protected role. */
   protectedRole: (args: { key: string; req?: PayloadRequest }) => string

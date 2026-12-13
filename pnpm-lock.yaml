@@ -19,7 +19,7 @@ importers:
         version: 3.96.0(@types/pg@8.20.0)(payload@3.96.0(graphql@16.15.0)(typescript@5.7.3))(pg@8.20.0)
       '@payloadcms/eslint-config':
         specifier: 3.9.0
-        version: 3.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(jiti@2.7.0)
+        version: 3.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(jiti@2.7.0)
       '@payloadcms/next':
         specifier: 3.96.0
         version: 3.96.0(@types/react@19.1.8)(graphql@16.15.0)(monaco-editor@0.58.0)(next@16.4.6(@types/node@22.20.8)(react-dom@19.1.10(react@19.1.10))(react@19.1.10)(sass@1.77.4))(payload@3.96.0(graphql@16.15.0)(typescript@5.7.3))(react-dom@19.1.10(react@19.1.10))(react@19.1.10)(typescript@5.7.3)
@@ -74,6 +74,9 @@ importers:
       graphql:
         specifier: ^16.8.1
         version: 16.15.0
+      happy-dom:
+        specifier: 20.14.6
+        version: 20.14.6
       knip:
         specifier: 6.55.0
         version: 6.55.0
@@ -6771,18 +6774,18 @@ snapshots:
       - sql.js
       - sqlite3
 
-  '@payloadcms/eslint-config@3.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(jiti@2.7.0)':
+  '@payloadcms/eslint-config@3.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(jiti@2.7.0)':
     dependencies:
       '@eslint-react/eslint-plugin': 1.16.1(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
       '@eslint/js': 9.14.0
-      '@payloadcms/eslint-plugin': 3.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(jiti@2.7.0)
+      '@payloadcms/eslint-plugin': 3.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(jiti@2.7.0)
       '@types/eslint': 9.6.1
       '@types/eslint__js': 8.42.3
       '@typescript-eslint/parser': 8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
       eslint: 9.14.0(jiti@2.7.0)
       eslint-config-prettier: 9.1.0(eslint@9.14.0(jiti@2.7.0))
       eslint-plugin-import-x: 4.4.2(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
-      eslint-plugin-jest: 28.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
+      eslint-plugin-jest: 28.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
       eslint-plugin-jest-dom: 5.4.0(eslint@9.14.0(jiti@2.7.0))
       eslint-plugin-jsx-a11y: 6.10.2(eslint@9.14.0(jiti@2.7.0))
       eslint-plugin-perfectionist: 3.9.1(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
@@ -6803,7 +6806,7 @@ snapshots:
       - svelte-eslint-parser
       - vue-eslint-parser
 
-  '@payloadcms/eslint-plugin@3.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(jiti@2.7.0)':
+  '@payloadcms/eslint-plugin@3.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(jiti@2.7.0)':
     dependencies:
       '@eslint-react/eslint-plugin': 1.16.1(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
       '@eslint/js': 9.14.0
@@ -6813,7 +6816,7 @@ snapshots:
       eslint: 9.14.0(jiti@2.7.0)
       eslint-config-prettier: 9.1.0(eslint@9.14.0(jiti@2.7.0))
       eslint-plugin-import-x: 4.4.2(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
-      eslint-plugin-jest: 28.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
+      eslint-plugin-jest: 28.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
       eslint-plugin-jest-dom: 5.4.0(eslint@9.14.0(jiti@2.7.0))
       eslint-plugin-jsx-a11y: 6.10.2(eslint@9.14.0(jiti@2.7.0))
       eslint-plugin-perfectionist: 3.9.1(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
@@ -7224,7 +7227,7 @@ snapshots:
     dependencies:
       '@types/node': 22.20.8
 
-  '@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)':
+  '@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)':
     dependencies:
       '@eslint-community/regexpp': 4.12.4
       '@typescript-eslint/parser': 8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3)
@@ -7242,7 +7245,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3)':
+  '@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3)':
     dependencies:
       '@eslint-community/regexpp': 4.12.4
       '@typescript-eslint/parser': 8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3)
@@ -8358,12 +8361,12 @@ snapshots:
       eslint: 9.14.0(jiti@2.7.0)
       requireindex: 1.2.0
 
-  eslint-plugin-jest@28.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2):
+  eslint-plugin-jest@28.9.0(@typescript-eslint/eslint-plugin@8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2):
     dependencies:
       '@typescript-eslint/utils': 8.75.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
       eslint: 9.14.0(jiti@2.7.0)
     optionalDependencies:
-      '@typescript-eslint/eslint-plugin': 8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3)
+      '@typescript-eslint/eslint-plugin': 8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3)
     transitivePeerDependencies:
       - '@typescript/native'
       - supports-color
@@ -10805,8 +10808,8 @@ snapshots:
 
   typescript-eslint@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2):
     dependencies:
-      '@typescript-eslint/eslint-plugin': 8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3))(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
-      '@typescript-eslint/parser': 8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
+      '@typescript-eslint/eslint-plugin': 8.14.0(@typescript-eslint/parser@8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2))(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
+      '@typescript-eslint/parser': 8.14.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.7.3)
       '@typescript-eslint/utils': 8.14.0(eslint@9.14.0(jiti@2.7.0))(typescript@5.7.2)
     optionalDependencies:
       typescript: 5.7.2

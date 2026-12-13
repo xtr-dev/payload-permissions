@@ -86,6 +86,7 @@
     "cross-env": "^7.0.3",
     "eslint": "^9.23.0",
     "graphql": "^16.8.1",
+    "happy-dom": "20.14.6",
     "knip": "6.55.0",
     "mongodb-memory-server": "10.1.4",
     "next": "16.4.6",

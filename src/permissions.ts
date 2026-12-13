@@ -698,19 +698,21 @@ export class Permissions<
         return catalogue[by].get(String(lookup))?.capabilities ?? []
       })
 
-    this.addGrant(effective, null, roleCapabilities(user[binding.fields.roles], 'byId'))
-    const direct = user[binding.fields.capabilities]
-    if (Array.isArray(direct)) {
-      const unknown = direct.map(String).filter((capability) => !this.known.has(capability))
+    // Capabilities named outside a role: on the user, on a grant, by a resolver. Those
+    // the code does not define grant nothing (`addGrant` leaves them out) and are
+    // reported with where they came from, since they are usually what a renamed or
+    // removed capability left behind. A role's are reported when the roles are loaded.
+    const named = (capabilities: unknown, source: string): string[] => {
+      const list = Array.isArray(capabilities) ? capabilities.map(String) : []
+      const unknown = list.filter((capability) => !this.known.has(capability))
       if (unknown.length > 0) {
-        binding.onUnknownCapability({
-          capabilities: unknown,
-          payload,
-          source: `user ${collection}/${String(id)}`,
-        })
+        binding.onUnknownCapability({ capabilities: unknown, payload, source })
       }
-      this.addGrant(effective, null, direct.map(String))
+      return list
     }
+
+    this.addGrant(effective, null, roleCapabilities(user[binding.fields.roles], 'byId'))
+    this.addGrant(effective, null, named(user[binding.fields.capabilities], `user ${collection}/${String(id)}`))
 
     if (binding.grantsSlug) {
       // The holders whose grants count for this user: the user, and every group they
@@ -747,13 +749,15 @@ export class Permissions<
         }
         this.addGrant(effective, { id: scopeID, collection: scope.relationTo }, [
           ...roleCapabilities(doc.roles, 'byId'),
-          ...(Array.isArray(doc.capabilities) ? doc.capabilities.map(String) : []),
+          ...named(doc.capabilities, `grant ${binding.grantsSlug}/${String(doc.id)}`),
         ])
       }
     }
 
-    for (const resolver of binding.resolvers) {
+    for (const [index, resolver] of binding.resolvers.entries()) {
       const grants = await resolver.grantsFor({ payload, req, user: { ...user, id, collection } })
+      // Resolvers have no name: the position in `grantResolvers`, counted from 1.
+      const source = `grant resolver ${index + 1} for user ${collection}/${String(id)}`
       for (const grant of grants) {
         const scope = this.resolverScope(grant.scope)
         if (scope === undefined) {
@@ -761,7 +765,7 @@ export class Permissions<
         }
         this.addGrant(effective, scope, [
           ...roleCapabilities(grant.roles, 'byKey'),
-          ...(grant.capabilities ?? []),
+          ...named(grant.capabilities, source),
         ])
       }
     }
@@ -1076,16 +1080,38 @@ export class Permissions<
    * Create access for one capability. It returns a boolean, never a `Where`: a scoped
    * holder is allowed when the incoming data names at least one scope and they hold the
    * capability in each scope it names.
+   *
+   * Data that names no scope is not always a document without one. Payload asks without
+   * any data for the permissions overview from which the admin panel decides whether to
+   * show "Create New", a duplicate takes its scope from the copied document, and a field
+   * default is filled in after access has been checked. For the declared
+   * `<slug>:create` of a collection whose scope fields carry the plugin's own check,
+   * a holder in at least one scope therefore passes here, and that check, which sees the
+   * data as it will be stored, refuses the create that ends up in no scope of theirs.
+   * A collection declared with `scopeWriteChecks: false` has no such check, so there the
+   * answer stays `false`.
    */
   canCreate(capability: TCapability, options?: AccessOptions): Access {
     const slug = this.collectionOf(capability, options)
-    return async ({ data, req }: AccessArgs) =>
-      this.createAllowed(
-        await this.effective(req, { stored: this.decidesWrites(capability) }),
-        capability,
-        slug,
-        data,
+    return async ({ data, req }: AccessArgs) => {
+      const effective = await this.effective(req, { stored: this.decidesWrites(capability) })
+      if (this.createAllowed(effective, capability, slug, data)) {
+        return true
+      }
+      const collection = slug ? this.collections.get(slug) : undefined
+      return Boolean(
+        slug &&
+          collection &&
+          effective.user &&
+          collection.scopeWriteChecks &&
+          capability === `${slug}:create` &&
+          collection.actions.includes('create') &&
+          this.namedScopes(effective, capability, slug, data).length === 0 &&
+          collection.scopeFields.some(
+            (field) => this.heldIDs(effective, field.collection, capability).length > 0,
+          ),
       )
+    }
   }
 
   /**

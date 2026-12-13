@@ -115,7 +115,7 @@ Rules that follow from the model:
 A select field would give the admin panel its picker for free. On Postgres, Payload stores a select's options as an enum type, so every capability added or removed in code would be a schema migration, and a role could never hold a string the code no longer lists. The plugin stores text and validates on write:
 
 - A write that adds a capability the code does not define is refused.
-- A stored capability the code no longer defines is ignored by checks, kept in the database, and reported through `onUnknownCapability` (the default logs a warning): for a role each time the roles are loaded, and for a user's own `capabilities` on each request of that user that makes a check.
+- A stored capability the code no longer defines is ignored by checks, kept in the database, and reported through `onUnknownCapability` (the default logs a warning): for a role each time the roles are loaded, and for a user's own `capabilities`, the grants they hold and the grants a resolver returns for them on each request of that user that makes a check. `source` names the role, the user, the grant document or the resolver by its position in `grantResolvers`.
 
 The admin panel gets its picker from a field component in the `./admin` entry.
 
@@ -193,7 +193,7 @@ Which collection applies: the `collection` option when given, otherwise the coll
 | read, delete | no data | The table above. Payload applies the `Where`. |
 | readVersions | no data | The same decision, with the `Where` written for the versions collection: a scope field `team` becomes `version.team`, and the document's own id becomes `parent`. Payload has no default for this operation, so without a function every logged-in user reads all versions. |
 | update | incoming `data`, except for a bulk update on Payload 3.50.0 (see "Supported Payload versions") | The table above, and if `data` sets a scope field, every value it adds must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope they have no rights in. The access function does not have the stored document, so it cannot tell an added value from a repeated one. For each value where the user does not hold the capability it adds `{ <field>: { in: [<id>] } }` to the `Where`: the write then reaches only documents that carry the value already. A save that repeats the document's scopes passes (the admin panel sends the whole document), a move finds no document and is refused, and a bulk update writes the documents that are in the named scope and skips the rest. |
-| create | incoming `data` | Payload treats a `Where` from create access as "allowed", so the check never returns one. A scoped holder is allowed when the data names at least one scope and holds the capability in every scope it names. |
+| create | incoming `data` | Payload treats a `Where` from create access as "allowed", so the check never returns one. A scoped holder is allowed when the data names at least one scope and holds the capability in every scope it names. Data that names no scope is passed on to the second check below, when the user holds the capability in at least one scope. |
 
 `perms.crud(slug)` wires the right form to each operation, and `readVersions` gets the versions form of `<slug>:read`. `perms.canReadVersions(cap)` is the versions form by itself. `perms.can(cap)` uses the create form when `cap` is the declared `<slug>:create`, and `perms.canCreate(cap)` forces it for other capabilities.
 
@@ -216,14 +216,29 @@ Which collection applies: the `collection` option when given, otherwise the coll
 - **The escape** is an access function of the host's own, set after the spread. `enforce` has none: a collection that should keep another plugin's rule for one operation is left out of `enforce`.
 - **The plugin's own writes** (system roles at start, the grant of `creatorCapabilities`, deleting the grants of a deleted holder or scope document) run with access overridden and are not affected. Custom capabilities, other action names and `perms.has` are not affected either.
 
-As a second check, the plugin adds a `beforeValidate` hook to the scope fields of every declared collection. It runs only when access control is not overridden, and does two things:
+As a second check, the plugin adds `beforeValidate` hooks to every declared collection with scope fields. They run only when access control is not overridden, and do two things:
 
-- On create, it refuses a non-global holder unless at least one scope on the document is one where they hold `<slug>:create`.
-- On update, it refuses a value that adds a scope where the user does not hold `<slug>:update` (in that scope or globally).
+- On create, they refuse a non-global holder unless at least one scope on the document is one where they hold `<slug>:create`.
+- On update, they refuse a value that adds a scope where the user does not hold `<slug>:update` (in that scope or globally).
+
+**Create access without a scope in the data.** Payload asks create access in three situations where the data names no scope although the document will be in one:
+
+| Situation | What create access receives |
+|---|---|
+| `GET /api/access`, from which the admin panel decides whether to show "Create New" | No data |
+| `POST /api/<slug>/<id>/duplicate` | The overrides only, `{}` from the admin panel. The scope comes from the copied document |
+| A create that relies on the `defaultValue` of a scope field | The data without the default. Payload fills it in later |
+
+Refusing these would hide the button from every scoped creator and make a duplicate impossible for them. So for the declared `<slug>:create`, data that names no scope passes the access function when the user holds the capability in at least one scope, and the create check on the document decides. That check runs in the collection's `beforeValidate` hook, after Payload has filled in defaults and the values of a copied document, so it sees the scopes the document will be stored with. A document that ends up in no scope where the user holds the capability is refused with `403` and the `outsideScope` message.
+
+Two details follow from where Payload makes its information available:
+
+- A collection hook is not told whether access control is overridden; a field hook is. The scope field's hook therefore notes the data object of a create that overrides access, and the collection hook skips those. Payload passes both the same object. If a Payload version stopped doing that, trusted creates would be refused, which is the direction the tests notice.
+- A collection declared with `scopeWriteChecks: false` has no second check, so its create access keeps refusing data without a scope. `GET /api/access` reports no `create` for a scoped holder there, and the host's own create access has to cover it.
 
 The hook exists for two reasons. A collection whose access was not built with `perms.crud` (a hand-written function, or `perms.can` with another capability) cannot be used to put a document into a scope the user has no rights in. And the update access function does not see the incoming data on every route of every supported Payload version (a bulk update on 3.50.0 passes none), so the move check cannot live there alone. Restoring a version is an update too, and the hook is what judges it. `scopeWriteChecks: false` on a collection leaves the hook out, for a host whose own access decides who may write where.
 
-Both checks see the data as the client sent it, with field defaults applied. A host hook that sets or changes a scope field later in the operation runs after them and has to make its own check with `perms.has`.
+The access function sees the data as the client sent it. The create check sees it with field defaults applied, and the update check sees each scope field's incoming value. A host hook that sets or changes a scope field later in the operation, in `beforeChange` for instance, runs after them and has to make its own check with `perms.has`.
 
 ### Fields
 

@@ -37,6 +37,7 @@ export interface PermissionsProviderProps {
   /**
    * The snapshot from `perms.snapshot()` in a server component. With it nothing is
    * fetched until `refresh` is called; without it the provider asks the endpoint once.
+   * A new snapshot from a later server render replaces the one in use.
    */
   initial?: PermissionsSnapshot
 }
@@ -49,6 +50,20 @@ export const PermissionsProvider = ({
 }: PermissionsProviderProps) => {
   const [snapshot, setSnapshot] = useState<PermissionsSnapshot>(() => initial ?? anonymousSnapshot())
   const [loading, setLoading] = useState(initial === undefined)
+
+  // A later server render passes a new snapshot, for instance after a login followed
+  // by `router.refresh()`. It replaces what is shown. The comparison is by identity, and
+  // made while rendering instead of in an effect, so that the children never render
+  // with the outdated snapshot first. The same object passed again changes nothing,
+  // which keeps what `refresh` fetched in between.
+  const [passed, setPassed] = useState(initial)
+  if (initial !== passed) {
+    setPassed(initial)
+    if (initial !== undefined) {
+      setSnapshot(initial)
+      setLoading(false)
+    }
+  }
 
   const refresh = useCallback(async () => {
     try {
