@@ -83,7 +83,7 @@ if (await perms.has(req, 'reports:export')) {
 |---|---|
 | Payload | `^3.50.0` (peer dependency). 3.50.0 is the first version in which restoring a version of a document runs the field hooks of an update, and the plugin's write rules are in those hooks. CI runs the tests on 3.50.0 and on 3.96.0 |
 | `@payloadcms/ui` and React | `^3.50.0` and `^18.2.0 \|\| ^19.0.0`, both optional peer dependencies. Only the capability picker of the admin panel and the React provider use them, and a Payload application with an admin panel has both |
-| Node.js | `^18.20.2 \|\| >=20.9.0`. The package is ESM only |
+| Node.js | `^22.23.5`, `^24.22.3` or `>=26.13.1`, which is what Payload 3.94 to 3.96 need. Payload 3.50 to 3.93 run on older Node.js versions themselves: a project on such a Payload and on Node.js 20 satisfies Payload, and still gets an engines warning from the plugin on install (an error with `engine-strict`). CI runs on Node.js 22. The package is ESM only |
 | Database | SQLite, Postgres or MongoDB, with Payload's own adapters. CI runs the test suite on all three: SQLite, Postgres 16 and MongoDB 7 as a replica set |
 | Your Payload config | An auth collection. The plugin adds its fields to the admin panel's user collection (`admin.user`, `users` by default) unless you name others in [`userCollections`](#plugin-options) |
 
