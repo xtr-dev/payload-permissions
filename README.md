@@ -608,7 +608,7 @@ Endpoints of another plugin make their own checks, and some call the Local API w
 | `userFields` | `{ roles?, capabilities?, effective? }` | `roles`, `capabilities`, `permissions` | Names of the three fields added to each user collection |
 | `roleCacheTtlMs` | `number` | `5000` | See [Caching](#caching) |
 | `endpoint` | `{ path? } \| false` | `{ path: '/permissions/me' }` | The endpoint the React provider reads. `false` adds none |
-| `admin` | `{ capabilityPicker?, group? }` | `{ capabilityPicker: true }` | `capabilityPicker: false` shows capability lists as plain text inputs, and no import map entry is needed. `group` is the navigation group of the roles and grants collections |
+| `admin` | `{ capabilityPicker?, group? }` | `{ capabilityPicker: true }` | `capabilityPicker: false` shows capability lists as plain text inputs, and no import map entry is needed. List views then show a capability list as JSON. `group` is the navigation group of the roles and grants collections |
 | `onChange` | `(event) => void \| Promise<void>` | none | Called after a role, a user's roles or capabilities, or a grant changed. See [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md#an-audit-log) |
 | `onUnknownCapability` | `({ capabilities, payload, source }) => void` | logs a warning | Called when a role, a user, a grant or a grant resolver names a capability the code does not define. `source` says which one |
 | `messages` | `Partial<PermissionMessages>` | English texts | The texts of the errors users can see. See [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md#messages) |

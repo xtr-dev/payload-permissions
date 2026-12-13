@@ -18,7 +18,7 @@ The API of `@xtr-dev/payload-permissions`. The plugin's options are in the [READ
 |---|---|
 | `@xtr-dev/payload-permissions` | `definePermissions`, `permissionsPlugin`, the combinators `anyOf`, `allOf` and `firstOf`, `snapshotHas`, the constants `WILDCARD` (`'*'`), `MANAGE_ROLES` (`'permissions:manage-roles'`) and `MANAGE_GRANTS` (`'permissions:manage-grants'`), and the types |
 | `@xtr-dev/payload-permissions/client` | `PermissionsProvider`, `usePermissions`, `snapshotHas` and their types. It imports React and nothing from `payload`, so it is safe in the browser |
-| `@xtr-dev/payload-permissions/admin` | `CapabilitiesField`, the picker. Payload loads it through the import map. Your code does not import it |
+| `@xtr-dev/payload-permissions/admin` | `CapabilitiesField`, the picker for a capability list, and `CapabilitiesCell`, which shows such a list in a list view. Payload loads both through the import map. Your code does not import them |
 
 The types exported from the main entry: `Permissions`, `InferCapability`, `PermissionsPluginOptions`, `SystemRole`, `PermissionChangeEvent`, `PermissionMessages`, `CollectionDeclaration`, `ScopeTypeDeclaration`, `GroupDeclaration`, `Grant`, `GrantResolver`, `GroupMembershipArgs`, `CheckContext`, `HasOptions`, `AccessOptions`, `PermissionsSnapshot` and `SnapshotCheckOptions`. `Effective`, `RoleCatalogue` and `PermissionsBinding` are exported because they appear in the signatures of the members that are for the plugin itself (listed at the end of [The permissions object](#the-permissions-object)); your code has no use for them.
 
