@@ -550,9 +550,11 @@ Roles are kept in memory per Payload instance and reloaded when the copy is olde
 
 The server that made the edit drops its copy at once. It does so before the edit is committed, so on a database with transactions another request on that server can load the old roles in that moment and keep them for one more `roleCacheTtlMs`.
 
+The copy is used for checks only. Whether a user may write a role, the `roles` and `capabilities` of a user, or a grant is decided from the roles as the database has them, on every server. A capability that was taken from a role elsewhere a second ago can therefore not be passed on or kept by granting it.
+
 Nothing else is kept between requests. A user's own roles, group memberships and grants are read per request, so revoking them takes effect on the user's next request on every server.
 
-A request that makes no check costs nothing. A request that makes checks costs one query for the user's grants, however many checks it makes, plus one query for each group type declared with `membersField`, plus the roles query when the copy has expired. Without a grants collection there is no grants query.
+A request that makes no check costs nothing. A request that makes checks costs one query for the user's grants, however many checks it makes, plus one query for each group type declared with `membersField`, plus the roles query when the copy has expired. A request that checks `permissions:manage-roles` or `permissions:manage-grants`, or that writes roles or grants, always makes the roles query. Without a grants collection there is no grants query.
 
 ## With other plugins
 

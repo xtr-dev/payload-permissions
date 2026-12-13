@@ -295,6 +295,8 @@ export class Permissions<
   private readonly known: Set<string>
   /** Per request (or per context object): user key to the effective set being computed. */
   private readonly memo = new WeakMap<object, Map<string, Promise<Effective>>>()
+  /** Per request (or per context object): the roles as read from the database for it. */
+  private readonly stored = new WeakMap<object, Promise<RoleCatalogue>>()
 
   /** Combine access functions; see the truth tables in docs/DESIGN.md. */
   readonly allOf = allOf
@@ -472,7 +474,9 @@ export class Permissions<
    * the rest of the request should see (a grant written in a hook, for instance).
    */
   forget(context: CheckContext): void {
-    this.memo.delete(isRequest(context) ? context : (context.req ?? context))
+    const holder = isRequest(context) ? context : (context.req ?? context)
+    this.memo.delete(holder)
+    this.stored.delete(holder)
   }
 
   private catalogueState(payload: Payload): CatalogueState {
@@ -546,6 +550,48 @@ export class Permissions<
     return state.inflight
   }
 
+  /**
+   * The roles as the database has them, read once for this request (or context object)
+   * and through the request's transaction when it has one. This is what decides a write
+   * to roles, to a user's roles and capabilities, or to a grant.
+   *
+   * The instance's copy (`roles`) can be up to `roleCacheTtlMs` behind an edit made on
+   * another instance. An ordinary check that answers from it is wrong for a few seconds.
+   * A write that is allowed from it stores what the edited roles forbid, and stays
+   * stored after the copy has caught up.
+   */
+  storedRoles(context: CheckContext): Promise<RoleCatalogue> {
+    const req = isRequest(context) ? context : context.req
+    const holder: object = req ?? context
+    let pending = this.stored.get(holder)
+    if (!pending) {
+      const state = this.catalogueState(context.payload)
+      const generation = state.generation
+      pending = this.loadCatalogue(context.payload, req).then((catalogue) => {
+        // The instance's copy is brought up to date as well, unless the read went
+        // through a transaction, whose writes may still be rolled back.
+        if (req?.transactionID === undefined && state.generation === generation) {
+          state.current = catalogue
+        }
+        return catalogue
+      })
+      this.stored.set(holder, pending)
+      // A failed load must not be remembered: the next check should try again.
+      pending.catch(() => this.stored.delete(holder))
+    }
+    return pending
+  }
+
+  /**
+   * Whether a check of this capability reads the roles from the database. The two
+   * built-in capabilities decide who may write roles and grants, so every check of
+   * them does, wherever it is made: in the plugin's own access functions and in a
+   * host's, such as the access on a group's membership field.
+   */
+  private decidesWrites(capability: string): boolean {
+    return capability === MANAGE_ROLES || capability === MANAGE_GRANTS
+  }
+
   // ---------------------------------------------------------------------------------
   // Resolution
   // ---------------------------------------------------------------------------------
@@ -601,7 +647,8 @@ export class Permissions<
   private async compute(
     payload: Payload,
     rawUser: unknown,
-    req?: PayloadRequest,
+    req: PayloadRequest | undefined,
+    loadRoles: () => Promise<RoleCatalogue>,
   ): Promise<Effective> {
     const binding = this.bound
     const effective: Effective = { global: new Set(), scoped: new Map(), superUser: false, user: null }
@@ -630,7 +677,7 @@ export class Permissions<
       return effective
     }
 
-    const catalogue = await this.roles(payload, req)
+    const catalogue = await loadRoles()
     const roleCapabilities = (keysOrIds: unknown, by: 'byId' | 'byKey'): string[] =>
       (Array.isArray(keysOrIds) ? keysOrIds : []).flatMap((entry) => {
         const lookup = by === 'byId' ? relationID(entry) : entry
@@ -781,23 +828,35 @@ export class Permissions<
   /**
    * The effective capabilities of the context's user. Computed on the first call for a
    * request (or for a `{ payload, user }` object) and reused by every later check on it.
+   *
+   * With `stored`, the roles are read from the database for this request instead of
+   * taken from the instance's copy; see `storedRoles`. A request that has such an
+   * answer uses it for its other checks too.
    */
-  effective(context: CheckContext): Promise<Effective> {
+  effective(context: CheckContext, options: { stored?: boolean } = {}): Promise<Effective> {
     const req = isRequest(context) ? context : context.req
     const holder: object = req ?? context
     const user = context.user as { collection?: unknown; id?: unknown } | null | undefined
-    const key = user ? `${String(user.collection)}:${String(relationID(user.id))}` : 'anonymous'
+    const userKey = user ? `${String(user.collection)}:${String(relationID(user.id))}` : 'anonymous'
     let byUser = this.memo.get(holder)
     if (!byUser) {
       byUser = new Map()
       this.memo.set(holder, byUser)
     }
-    let pending = byUser.get(key)
+    const memo = byUser
+    const storedKey = `stored:${userKey}`
+    const key = options.stored || memo.has(storedKey) ? storedKey : `copy:${userKey}`
+    let pending = memo.get(key)
     if (!pending) {
-      pending = this.compute(context.payload, context.user, req)
-      byUser.set(key, pending)
+      pending = this.compute(
+        context.payload,
+        context.user,
+        req,
+        key === storedKey ? () => this.storedRoles(context) : () => this.roles(context.payload, req),
+      )
+      memo.set(key, pending)
       // A failed load must not be remembered: the next check should try again.
-      pending.catch(() => byUser.delete(key))
+      pending.catch(() => memo.delete(key))
     }
     return pending
   }
@@ -966,7 +1025,7 @@ export class Permissions<
 
   private scopedAccess(capability: string, slug: string | undefined, versions: boolean): Access {
     return async ({ data, req }: AccessArgs) => {
-      const effective = await this.effective(req)
+      const effective = await this.effective(req, { stored: this.decidesWrites(capability) })
       if (!effective.user) {
         return false
       }
@@ -998,7 +1057,12 @@ export class Permissions<
   canCreate(capability: TCapability, options?: AccessOptions): Access {
     const slug = this.collectionOf(capability, options)
     return async ({ data, req }: AccessArgs) =>
-      this.createAllowed(await this.effective(req), capability, slug, data)
+      this.createAllowed(
+        await this.effective(req, { stored: this.decidesWrites(capability) }),
+        capability,
+        slug,
+        data,
+      )
   }
 
   /**
@@ -1009,7 +1073,7 @@ export class Permissions<
   canField(capability: TCapability, options?: AccessOptions): FieldAccess {
     const slug = this.collectionOf(capability, options)
     return async ({ id, data, doc, req }) => {
-      const effective = await this.effective(req)
+      const effective = await this.effective(req, { stored: this.decidesWrites(capability) })
       if (!effective.user) {
         return false
       }
@@ -1068,7 +1132,7 @@ export class Permissions<
     capability: TCapability,
     options: HasOptions<TScope> = {},
   ): Promise<boolean> {
-    const effective = await this.effective(context)
+    const effective = await this.effective(context, { stored: this.decidesWrites(capability) })
     if (!effective.user) {
       return false
     }

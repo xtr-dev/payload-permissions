@@ -68,7 +68,7 @@ In this table `ctx` is a `PayloadRequest` or `{ payload, user, req? }`. The help
 | `canField(capability, { collection? })` | `FieldAccess` | A scoped holder passes when the document at hand is in a scope where they hold the capability: the stored document on read and update, the incoming data on create |
 | `adminAccess(capability, { anyScope? })` | `({ req }) => Promise<boolean>` | For `access.admin` on the admin panel's user collection |
 | `hidden(capability)` | `({ user }) => boolean` | For `admin.hidden`. Hides from users who hold the capability neither everywhere nor in any scope. Display only |
-| `has(ctx, capability, options?)` | `Promise<boolean>` | Options: `scope: { <scope type>: id }`, `doc` (a document, judged by its scope fields and its own id), `collection` (the collection `doc` is in, when it is not the one in the capability's name) and `anyScope` |
+| `has(ctx, capability, options?)` | `Promise<boolean>` | Options: `scope: { <scope type>: id }`, `doc` (a document, judged by its scope fields and its own id), `collection` (the collection `doc` is in, when it is not the one in the capability's name) and `anyScope`. A check of `permissions:manage-roles` or `permissions:manage-grants`, here and in `can` and `canField`, reads the roles from the database instead of from the instance's copy |
 | `isSuperUser(ctx)` | `Promise<boolean>` | `true` for a user who holds `*` everywhere or for whom `superAdmin` returns `true` |
 | `snapshot(ctx)` | `Promise<PermissionsSnapshot>` | The user's effective capabilities as plain data |
 | `usersWhere(payload, capability, { scope?, collection? })` | `Promise<Where>` | See [Finding the users who hold a capability](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#finding-the-users-who-hold-a-capability) |
@@ -83,7 +83,7 @@ A user's capabilities are worked out once per request, on the first check, and e
 
 A user object without an `id`, or from an auth collection that is not in `userCollections`, holds nothing. A user object without a `collection` property is taken to be from the one user collection when there is one, and holds nothing when there are several.
 
-The other members of the object (`bind`, `effective`, `roles`, `createAllowed`, `isKnown`, `collections`, `groups`, `scopeTypes`, `groupCollections`, `scopeCollections`) are for the plugin itself.
+The other members of the object (`bind`, `effective`, `roles`, `storedRoles`, `createAllowed`, `isKnown`, `collections`, `groups`, `scopeTypes`, `groupCollections`, `scopeCollections`) are for the plugin itself.
 
 ## Collections and fields
 

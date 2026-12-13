@@ -356,17 +356,16 @@ export const permissionsPlugin =
       return Boolean(held && (held.has(WILDCARD) || held.has(capability)))
     }
 
-    /** The capabilities of the roles with these ids. */
+    /**
+     * The capabilities of the roles with these ids, as the database has them. They
+     * decide whether the writer may hand the roles out, and the instance's copy can
+     * lack a capability that another instance has just added to one of them.
+     */
     const capabilitiesOfRoles = async (req: PayloadRequest, roleIDs: string[]): Promise<string[]> => {
       if (roleIDs.length === 0) {
         return []
       }
-      let catalogue = await perms.roles(req.payload, req)
-      if (roleIDs.some((id) => !catalogue.byId.has(id))) {
-        // The role may have been created on another instance since the copy was loaded.
-        perms.invalidateRoles(req.payload)
-        catalogue = await perms.roles(req.payload, req)
-      }
+      const catalogue = await perms.storedRoles(req)
       // An id that is not a role's id exactly as stored is refused, not read as a role
       // without capabilities: the database may still resolve it to a role ("01" is
       // stored as 1, an ObjectId in capitals as the same ObjectId).
@@ -405,13 +404,18 @@ export const permissionsPlugin =
       }
     }
 
-    /** Throws unless the request's user holds every one of these capabilities (in `scope`, or globally). */
+    /**
+     * Throws unless the request's user holds every one of these capabilities (in
+     * `scope`, or globally). What the user holds is worked out from the roles as the
+     * database has them: this decides what gets stored, and a capability that another
+     * instance has just taken from the user's role must not be passed on.
+     */
     const requireHolds = async (
       req: PayloadRequest,
       capabilities: string[],
       scope?: { collection: string; id: DocumentID },
     ): Promise<void> => {
-      const effective = await perms.effective(req)
+      const effective = await perms.effective(req, { stored: true })
       const missing = [...new Set(capabilities)].filter(
         (capability) => !holds(effective, capability, scope),
       )
@@ -783,7 +787,8 @@ export const permissionsPlugin =
     }
 
     const grantsWrite: Access = async ({ req }) => {
-      const effective = await perms.effective(req)
+      // From the stored roles, like every rule that decides a write to permission data.
+      const effective = await perms.effective(req, { stored: true })
       if (!effective.user) {
         return false
       }

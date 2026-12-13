@@ -17,6 +17,8 @@ Two capabilities are built in. `permissions:manage-roles` lets a user create, ch
 
 All of them run in hooks or as access functions of the plugin's own collections and fields, so they apply to REST, GraphQL and Local API calls with `overrideAccess: false`. The last column says whether a rule also applies to server code that overrides access, which is the Local API's default.
 
+The rules that depend on what the writer holds, or on what a role contains, read the roles from the database for each request. They do not use the copy of the roles that each server keeps for ordinary checks (see [Caching](https://github.com/xtr-dev/payload-permissions/blob/main/README.md#caching)), so a role edited on another server a moment ago is judged as edited.
+
 A refused write throws Payload's `APIError` with the status and message in the table. REST answers with that status and message, and the admin panel shows the message.
 
 | Rule | Status and message | Server code too |
