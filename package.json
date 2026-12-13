@@ -1,7 +1,7 @@
 {
   "name": "@xtr-dev/payload-permissions",
   "version": "0.0.0",
-  "description": "Capabilities, roles and scoped grants for Payload CMS 3: typed capability strings, roles as data, grants per team, organisation or document, and access functions that return a Where for scoped holders",
+  "description": "Capabilities, roles and scoped grants for Payload CMS 3: typed capability strings, roles as data, grants per team, workspace or document, and access functions that return a Where for scoped holders",
   "license": "MIT",
   "author": "xtr.dev",
   "repository": {
@@ -19,6 +19,8 @@
     "permissions",
     "rbac",
     "access-control",
+    "authorization",
+    "capabilities",
     "roles"
   ],
   "type": "module",

@@ -1,47 +1,56 @@
 /**
- * The code blocks of README.md, in the order they appear there, so that the type-check
- * covers them. tests/recipes.spec.ts builds the config. When a block changes in the
- * README, change it here too.
+ * The TypeScript code blocks of README.md, in the order they appear there, so that the
+ * type-check covers them. tests/recipes.spec.ts builds the configs and runs the grants.
+ * The blocks of the pages in docs/ are in docs.ts, and the two React blocks in
+ * client.tsx. When a block changes in the README, change it here too.
  */
-import type { CollectionBeforeChangeHook, CollectionConfig, Config, Endpoint, Payload, PayloadRequest } from 'payload'
+import type { CollectionConfig, Config, Payload, PayloadRequest } from 'payload'
 
-import { definePermissions, type InferCapability, permissionsPlugin } from '../../src/index.js'
+import { definePermissions, permissionsPlugin } from '../../src/index.js'
 
-// --- Quick start -------------------------------------------------------------------
+// --- Quick start (the example under the introduction is a shorter form of it) --------
 
 export const perms = definePermissions({
   collections: {
+    // posts:read, posts:create, posts:update, posts:delete and posts:publish.
     posts: ['read', 'create', 'update', 'delete', 'publish'],
   },
+  // Capabilities that belong to no collection.
   custom: ['reports:export'],
 })
 
-const Posts: CollectionConfig = {
+export const Posts: CollectionConfig = {
   slug: 'posts',
+  // create, read, update and delete each check their own capability.
   access: perms.crud('posts'),
+  admin: { useAsTitle: 'title' },
   fields: [
-    { name: 'title', type: 'text' },
+    { name: 'title', type: 'text', required: true },
     {
       name: 'published',
       type: 'checkbox',
-      // Field access is separate from collection access: only publishers may change this.
-      access: { update: perms.canField('posts:publish') },
+      // Field access is separate from collection access: only holders of posts:publish set this field.
+      access: { create: perms.canField('posts:publish'), update: perms.canField('posts:publish') },
     },
   ],
 }
 
 export const quickStart: Pick<Config, 'collections' | 'plugins'> = {
-  collections: [Posts, { slug: 'users', auth: true, fields: [] }],
+  collections: [{ slug: 'users', auth: true, fields: [] }, Posts],
   plugins: [
     permissionsPlugin(perms, {
       systemRoles: [
-        { capabilities: ['*'], key: 'admin', label: 'Administrator', protected: true },
-        { capabilities: ['posts:read', 'posts:create', 'posts:update'], key: 'editor', label: 'Editor' },
+        // `protected` stops anybody from taking `*` away from this role.
+        { key: 'admin', label: 'Administrator', capabilities: ['*'], protected: true },
+        { key: 'editor', label: 'Editor', capabilities: ['posts:read', 'posts:create', 'posts:update'] },
       ],
+      // The first user created in the admin panel's user collection gets this role.
       firstUserRole: 'admin',
     }),
   ],
 }
+
+// --- Checking a capability ---------------------------------------------------------
 
 export const exportReport = async (req: PayloadRequest): Promise<Response> => {
   if (!(await perms.has(req, 'reports:export'))) {
@@ -52,7 +61,7 @@ export const exportReport = async (req: PayloadRequest): Promise<Response> => {
   return Response.json({ rows: [] })
 }
 
-// --- Scopes, groups and sharing ----------------------------------------------------
+// --- Scoped grants -----------------------------------------------------------------
 
 export const scoped = definePermissions({
   scopes: {
@@ -116,31 +125,49 @@ export const scopedConfig: Pick<Config, 'collections' | 'plugins'> = {
   ],
   plugins: [
     permissionsPlugin(scoped, {
-      systemRoles: [{ capabilities: ['*'], key: 'admin', protected: true }],
+      systemRoles: [
+        { capabilities: ['*'], key: 'admin', protected: true },
+        { capabilities: ['posts:read', 'posts:create', 'posts:update'], key: 'editor', label: 'Editor' },
+      ],
     }),
   ],
 }
 
-export const share = async (
-  payload: Payload,
-  ids: { post: number | string; team: number | string; user: number | string; workspace: number | string },
-) => {
-  // Share a workspace with a team: every member may read and update its documents.
+type ID = number | string
+
+/** Rights within a team: one user becomes an editor of one team. */
+export const grantInTeam = async (payload: Payload, userID: ID, teamID: ID, editorRoleID: ID) => {
   await payload.create({
     collection: 'permission-grants',
     data: {
-      capabilities: ['documents:read', 'documents:update'],
-      holder: { relationTo: 'teams', value: ids.team },
-      scope: { relationTo: 'workspaces', value: ids.workspace },
+      holder: { relationTo: 'users', value: userID },
+      scope: { relationTo: 'teams', value: teamID },
+      roles: [editorRoleID],
+      capabilities: ['teams:read'],
     },
   })
-  // Share one post with one user.
+}
+
+/** Sharing one document. */
+export const sharePost = async (payload: Payload, userID: ID, postID: ID) => {
   await payload.create({
     collection: 'permission-grants',
     data: {
       capabilities: ['posts:read'],
-      holder: { relationTo: 'users', value: ids.user },
-      scope: { relationTo: 'posts', value: ids.post },
+      holder: { relationTo: 'users', value: userID },
+      scope: { relationTo: 'posts', value: postID },
+    },
+  })
+}
+
+/** Groups as holders: a workspace shared with a team. */
+export const shareWorkspace = async (payload: Payload, teamID: ID, workspaceID: ID) => {
+  await payload.create({
+    collection: 'permission-grants',
+    data: {
+      capabilities: ['documents:read', 'documents:update'],
+      holder: { relationTo: 'teams', value: teamID },
+      scope: { relationTo: 'workspaces', value: workspaceID },
     },
   })
 }
@@ -159,68 +186,16 @@ export const checks = async (req: PayloadRequest, teamID: number | string, post:
   })
 }
 
-// --- Public sign-up ----------------------------------------------------------------
-
-export const signUpWithDefaultRole = permissionsPlugin(perms, {
-  defaultRole: 'customer',
-  systemRoles: [
-    { capabilities: ['*'], key: 'admin', protected: true },
-    { capabilities: ['posts:read'], key: 'customer' },
-  ],
-  userCollections: ['users', 'customers'],
-})
-
-/** Gives every account that signs up by itself the customer role, whatever the request said. */
-export const giveCustomerRole: CollectionBeforeChangeHook = async ({ data, operation, req }) => {
-  if (operation === 'create' && !req.user) {
-    const { docs } = await req.payload.find({
-      collection: 'roles',
-      depth: 0,
-      limit: 1,
-      req,
-      where: { key: { equals: 'customer' } },
-    })
-    // Assign, do not add to what is there: `data` can hold what the client sent.
-    data.roles = docs.map((role) => role.id)
-    data.capabilities = []
-  }
-  return data
-}
-
-export const signUp: Endpoint = {
-  handler: async (req) => {
-    const body = (await req.json?.()) as { email?: string; password?: string }
-    const customer = await req.payload.create({
-      collection: 'customers',
-      // Only the fields a visitor may choose. Never spread the request body in here.
-      data: { email: body.email, password: body.password },
-      overrideAccess: true,
-      req,
-    })
-    return Response.json({ id: customer.id }, { status: 201 })
-  },
-  method: 'post',
-  path: '/sign-up',
-}
-
-export const Customers: CollectionConfig = {
-  slug: 'customers',
-  auth: true,
-  endpoints: [signUp],
-  fields: [],
-  hooks: { beforeChange: [giveCustomerRole] },
-}
-
 // --- Combining rules ---------------------------------------------------------------
 
 export const combined: CollectionConfig['access'] = {
-  // Anybody reads published posts; holders of posts:read read the rest, within their scopes.
+  // Anybody reads published posts. Holders of posts:read read the rest, within their scopes.
   read: scoped.anyOf(() => ({ status: { equals: 'published' } }), scoped.can('posts:read')),
   // Both must hold: the capability, and the post is not locked.
   update: scoped.allOf(scoped.can('posts:update'), () => ({ locked: { not_equals: true } })),
 }
 
-// --- Admin panel -------------------------------------------------------------------
+// --- Admin panel and client-side checks (the two React blocks are in client.tsx) -----
 
 export const adminPanel: Pick<CollectionConfig, 'access' | 'admin'> = {
   access: {
@@ -232,4 +207,13 @@ export const adminPanel: Pick<CollectionConfig, 'access' | 'admin'> = {
   admin: { hidden: scoped.hidden('posts:read') },
 }
 
-export type Capability = InferCapability<typeof scoped>
+// --- Public sign-up ----------------------------------------------------------------
+
+export const signUpWithDefaultRole = permissionsPlugin(perms, {
+  defaultRole: 'customer',
+  systemRoles: [
+    { capabilities: ['*'], key: 'admin', protected: true },
+    { capabilities: ['posts:read'], key: 'customer' },
+  ],
+  userCollections: ['users', 'customers'],
+})

@@ -1,6 +1,6 @@
 # Design
 
-This document describes how `@xtr-dev/payload-permissions` decides whether a user may do something, where it keeps the data it decides from, and what it leaves to the host application. The README shows how to use the plugin; this page explains why it works the way it does.
+This document is for maintainers and reviewers of `@xtr-dev/payload-permissions`. It describes how the plugin decides whether a user may do something, where it keeps the data it decides from, why it is built this way, and what it leaves to the host application. To use the plugin, start with the [README](https://github.com/xtr-dev/payload-permissions/blob/main/README.md) and the pages on [scopes](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md), [guards](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md), [recipes](https://github.com/xtr-dev/payload-permissions/blob/main/docs/recipes.md) and the [reference](https://github.com/xtr-dev/payload-permissions/blob/main/docs/reference.md).
 
 ## Terms
 
@@ -115,7 +115,7 @@ Rules that follow from the model:
 A select field would give the admin panel its picker for free. On Postgres, Payload stores a select's options as an enum type, so every capability added or removed in code would be a schema migration, and a role could never hold a string the code no longer lists. The plugin stores text and validates on write:
 
 - A write that adds a capability the code does not define is refused.
-- A stored capability the code no longer defines is ignored by checks, kept in the database, and reported once per role-cache load through `onUnknownCapability` (the default logs a warning).
+- A stored capability the code no longer defines is ignored by checks, kept in the database, and reported through `onUnknownCapability` (the default logs a warning): for a role each time the roles are loaded, and for a user's own `capabilities` on each request of that user that makes a check.
 
 The admin panel gets its picker from a field component in the `./admin` entry.
 
@@ -252,7 +252,13 @@ Each input yields `false`, `true` or a `Where` (written `W`).
 Payload's `admin.hidden` receives only the user and must answer synchronously, so a capability check there needs the capabilities on the user document. The plugin adds a virtual `permissions` field to each auth collection:
 
 ```json
-{ "superUser": false, "global": ["posts:read"], "scopes": { "teams": { "7": ["posts:update"] } } }
+{
+  "global": ["posts:read"],
+  "scopes": { "teams": { "7": ["posts:update"] } },
+  "scopeTypes": { "team": "teams" },
+  "superUser": false,
+  "user": { "collection": "users", "id": 12 }
+}
 ```
 
 - It is computed in a field hook on reads of a single document (`findByID`, login, the lookup Payload's JWT strategy does for every request). List reads leave it out, since computing it costs one grants query per user.
@@ -265,7 +271,7 @@ Payload's `admin.hidden` receives only the user and must answer synchronously, s
 
 | Data | Where it lives | Freshness |
 |---|---|---|
-| Roles | One in-memory copy per Payload instance | Reloaded when older than `roleCacheTtlMs` (default 5000). A role write on the same instance drops the copy. Inside a transaction the roles are read through the transaction and the copy is neither used nor replaced. |
+| Roles | One in-memory copy per Payload instance | Reloaded when older than `roleCacheTtlMs` (default 5000). A role write on the same instance drops the copy. Inside a transaction a copy that is still fresh is used. One that has expired is not replaced there: the roles are read through the transaction for that check and the result is not kept, because it may contain writes that are rolled back later. |
 | The user's `roles` and `capabilities` | On `req.user`, which Payload loads for every request | Always current. |
 | The user's group memberships | Read on the first check of a request | Current as of that request. |
 | The grants of the user and their groups | Loaded on the first check of a request | Current as of that request. |
@@ -334,7 +340,7 @@ The plugin also refuses a configuration it cannot check safely: a `scopedBy` fie
 - Authentication, sessions, API keys and password policy.
 - What `superAdmin` returns. If it trusts a field a user can edit, the user is a super admin.
 - Host hooks that set or change a scope field after access control has run. The plugin's checks see the data the client sent.
-- Sign-up endpoints that call `payload.create` without `req`. That is a Local API call outside a request, which the plugin trusts like a seed script, so request data passed into `roles` or `capabilities` there is stored. The README's "Public sign-up" section shows a hook that replaces both fields.
+- Sign-up endpoints that call `payload.create` without `req`. That is a Local API call outside a request, which the plugin trusts like a seed script, so request data passed into `roles` or `capabilities` there is stored. [docs/guards.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md#giving-new-accounts-a-role) shows a hook that replaces both fields.
 - Group membership. Whoever can write the membership field can hand out what the group holds, and the plugin puts no guard on it.
 - Collections with `scopeWriteChecks: false`: their own access decides who may create and move documents.
 - The admin panel: `hidden` and the client hook decide what is shown, never what is allowed.
