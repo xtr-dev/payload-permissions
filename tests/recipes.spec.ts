@@ -5,7 +5,7 @@ import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
 import { BasePayload, buildConfig } from 'payload'
 import { describe, expect, it } from 'vitest'
 
-import { quickStart, scoped, scopedConfig, share } from './recipes/readme.js'
+import { grantInTeam, quickStart, scoped, scopedConfig, sharePost, shareWorkspace } from './recipes/readme.js'
 import { enforced, perms, plugins } from './recipes/siblings.js'
 
 describe('recipes for the sibling plugins', () => {
@@ -48,7 +48,7 @@ describe('recipes for the sibling plugins', () => {
 })
 
 describe('the examples of the README', () => {
-  it('build, and the sharing example gives a team member the workspace and a user the post', async () => {
+  it('build, and the grants give a team lead the team, a team member the workspace and a user the post', async () => {
     await buildConfig({
       ...quickStart,
       db: testDatabaseAdapter({ name: 'readme-quick' }),
@@ -75,7 +75,13 @@ describe('the examples of the README', () => {
       await create('posts', { title: 'Other' })
       const member = await create('users', { email: 'member@example.com', password: 'test-password', teams: [team.id] })
       const guest = await create('users', { email: 'guest@example.com', password: 'test-password' })
-      await share(payload, { post: post.id, team: team.id, user: guest.id, workspace: workspace.id })
+      const lead = await create('users', { email: 'lead@example.com', password: 'test-password' })
+      const otherTeam = await create('teams', { name: 'Print' })
+      const foreign = await create('posts', { title: 'Foreign', team: otherTeam.id })
+      const { docs: [editorRole] } = await payload.find({ collection: 'roles', where: { key: { equals: 'editor' } } })
+      await grantInTeam(payload, lead.id, team.id, editorRole.id)
+      await sharePost(payload, guest.id, post.id)
+      await shareWorkspace(payload, team.id, workspace.id)
 
       const as = async (user: { id: number | string }) => ({
         overrideAccess: false,
@@ -87,6 +93,16 @@ describe('the examples of the README', () => {
       expect(await titles('posts', guest)).toEqual(['Draft'])
       await expect(titles('documents', guest)).rejects.toThrow(/not allowed/i)
       await expect(titles('posts', member)).rejects.toThrow(/not allowed/i)
+      // The table under "Rights within a team" in the README.
+      expect(await titles('posts', lead)).toEqual(['Draft'])
+      await expect(payload.findByID({ id: foreign.id, collection: 'posts', ...(await as(lead)) })).rejects.toThrow(/not found/i)
+      await expect(payload.update({ id: foreign.id, collection: 'posts', data: { title: 'x' }, ...(await as(lead)) })).rejects.toThrow(/not allowed/i)
+      const created = await payload.create({ collection: 'posts', data: { team: team.id, title: 'Mine' }, ...(await as(lead)) })
+      expect(created.title).toBe('Mine')
+      await expect(payload.create({ collection: 'posts', data: { title: 'Nowhere' }, ...(await as(lead)) })).rejects.toThrow(/not allowed/i)
+      await expect(payload.create({ collection: 'posts', data: { team: otherTeam.id, title: 'Elsewhere' }, ...(await as(lead)) })).rejects.toThrow(/not allowed/i)
+      await expect(payload.update({ id: post.id, collection: 'posts', data: { team: otherTeam.id }, ...(await as(lead)) })).rejects.toThrow(/not allowed|do not hold/i)
+      expect((await payload.findByID({ id: team.id, collection: 'teams', ...(await as(lead)) })).name).toBe('Web')
       expect(await scoped.has({ payload, user: (await as(guest)).user }, 'posts:read', { doc: post })).toBe(true)
       expect(await scoped.has({ payload, user: (await as(guest)).user }, 'posts:update', { doc: post })).toBe(false)
     } finally {

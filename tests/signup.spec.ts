@@ -6,7 +6,7 @@ import type { TestApp } from './helpers/app.js'
 
 import { createFixture } from '../dev/fixture.js'
 import { createActor, rest, startApp } from './helpers/app.js'
-import { giveCustomerRole, signUp } from './recipes/readme.js'
+import { giveCustomerRole, signUp } from './recipes/docs.js'
 
 /**
  * Sign-up endpoints a host might write, on three user collections besides `users`:

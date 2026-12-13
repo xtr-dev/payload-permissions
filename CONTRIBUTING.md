@@ -38,9 +38,15 @@ The MongoDB URL needs `replicaSet`: without it Payload's adapter turns transacti
 
 - A test that shows the refusal, next to the one that shows the permission. Most tests in `tests/` come in such pairs.
 - The same behaviour through REST or GraphQL when the change touches a hook or field access (`tests/api.spec.ts`).
-- An update of `docs/DESIGN.md` when a rule in its tables changes.
+- An update of `docs/guards.md`, which lists every rule with its status code and message, and of `docs/DESIGN.md` when a rule in its tables changes.
 
-The examples in the README are compiled from `tests/recipes/readme.ts` and `tests/recipes/siblings.ts`. Change both places together.
+## Documentation
+
+The README is also the page on npmjs.com and on the manual site, so it links to files in this repository with absolute URLs (`https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md`). The pages in `docs/` are for users of the plugin, except `docs/DESIGN.md`, which is for maintainers and reviewers.
+
+Every TypeScript code block in the README and in `docs/` has a copy in `tests/recipes/` that `pnpm typecheck` compiles: `readme.ts` and `client.tsx` for the README, `docs.ts` for `docs/scopes.md` and `docs/guards.md`, and `siblings.ts` for `docs/recipes.md`. `tests/recipes.spec.ts` and `tests/signup.spec.ts` run most of them. Change a block and its copy together.
+
+The screenshots in `.github/assets/screenshots/` are taken from the dev app at 1280 pixels wide with a device scale factor of 2.
 
 ## Pull requests and releases
 
