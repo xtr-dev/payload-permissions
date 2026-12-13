@@ -1,0 +1,5 @@
+# Single-package repo. Declaring the package here also stops pnpm from
+# adopting a pnpm-workspace.yaml in a parent directory when this repo is
+# checked out below another workspace.
+packages:
+  - .

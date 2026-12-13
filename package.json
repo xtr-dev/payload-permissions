@@ -1,0 +1,148 @@
+{
+  "name": "@xtr-dev/payload-permissions",
+  "version": "0.0.0",
+  "description": "Capabilities, roles and scoped grants for Payload CMS 3: typed capability strings, roles as data, grants per team, organisation or document, and access functions that return a Where for scoped holders",
+  "license": "MIT",
+  "author": "xtr.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xtr-dev/payload-permissions.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xtr-dev/payload-permissions/issues"
+  },
+  "homepage": "https://github.com/xtr-dev/payload-permissions#readme",
+  "keywords": [
+    "payload",
+    "payloadcms",
+    "plugin",
+    "permissions",
+    "rbac",
+    "access-control",
+    "roles"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./src/index.ts",
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./client": {
+      "import": "./src/exports/client.tsx",
+      "types": "./src/exports/client.tsx",
+      "default": "./src/exports/client.tsx"
+    },
+    "./admin": {
+      "import": "./src/exports/admin.tsx",
+      "types": "./src/exports/admin.tsx",
+      "default": "./src/exports/admin.tsx"
+    }
+  },
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "pnpm build:types && pnpm build:swc",
+    "build:swc": "swc ./src -d ./dist --config-file .swcrc --strip-leading-paths",
+    "build:types": "tsc -p tsconfig.build.json",
+    "clean": "rimraf {dist,*.tsbuildinfo}",
+    "dev": "next dev dev",
+    "dev:generate-importmap": "cross-env PAYLOAD_CONFIG_PATH=./dev/payload.config.ts payload generate:importmap",
+    "knip": "knip && knip --production",
+    "lint": "eslint",
+    "lint:fix": "eslint ./src --fix",
+    "prepublishOnly": "pnpm clean && pnpm build",
+    "test": "vitest run",
+    "test:mongo": "cross-env DATABASE_ADAPTER=mongodb vitest run",
+    "test:postgres": "cross-env DATABASE_ADAPTER=postgres vitest run",
+    "test:pack": "pnpm build && sh scripts/verify-packed-exports.sh",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p dev/tsconfig.json"
+  },
+  "devDependencies": {
+    "@payloadcms/db-mongodb": "3.96.0",
+    "@payloadcms/db-postgres": "3.96.0",
+    "@payloadcms/db-sqlite": "3.96.0",
+    "@payloadcms/eslint-config": "3.9.0",
+    "@payloadcms/next": "3.96.0",
+    "@payloadcms/richtext-lexical": "3.96.0",
+    "@payloadcms/ui": "3.96.0",
+    "@swc/cli": "0.6.0",
+    "@swc/core": "^1.15.0",
+    "@types/node": "^22.5.4",
+    "@types/react": "19.1.8",
+    "@types/react-dom": "19.1.6",
+    "@xtr-dev/payload-automation": "0.12.0",
+    "@xtr-dev/payload-billing": "0.15.0",
+    "@xtr-dev/payload-ecommerce": "0.8.0",
+    "@xtr-dev/payload-feature-flags": "0.5.0",
+    "@xtr-dev/payload-mailing": "0.13.0",
+    "@xtr-dev/payload-notifications": "0.5.0",
+    "@xtr-dev/payload-tx": "0.2.2",
+    "cross-env": "^7.0.3",
+    "eslint": "^9.23.0",
+    "graphql": "^16.8.1",
+    "knip": "6.55.0",
+    "mongodb-memory-server": "10.1.4",
+    "next": "16.4.6",
+    "payload": "3.96.0",
+    "prettier": "^3.4.2",
+    "react": "19.1.10",
+    "react-dom": "19.1.10",
+    "rimraf": "3.0.2",
+    "sharp": "0.35.5",
+    "typescript": "5.7.3",
+    "vitest": "^4.1.12"
+  },
+  "peerDependencies": {
+    "@payloadcms/ui": "^3.37.0",
+    "payload": "^3.37.0",
+    "react": "^18.2.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@payloadcms/ui": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^18.20.2 || >=20.9.0",
+    "pnpm": "^9 || ^10"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "import": "./dist/index.js",
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./client": {
+        "import": "./dist/exports/client.js",
+        "types": "./dist/exports/client.d.ts",
+        "default": "./dist/exports/client.js"
+      },
+      "./admin": {
+        "import": "./dist/exports/admin.js",
+        "types": "./dist/exports/admin.d.ts",
+        "default": "./dist/exports/admin.js"
+      }
+    },
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "access": "public"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "sharp",
+      "esbuild",
+      "unrs-resolver",
+      "mongodb-memory-server"
+    ]
+  },
+  "registry": "https://registry.npmjs.org/",
+  "packageManager": "pnpm@10.12.4+sha512.5ea8b0deed94ed68691c9bad4c955492705c5eeb8a87ef86bc62c74a26b037b08ff9570f108b2e4dbd1dd1a9186fea925e527f141c648e85af45631074680184"
+}

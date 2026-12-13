@@ -1,0 +1,34 @@
+# dependencies
+/node_modules
+
+/.idea/*
+
+# build output
+/dist
+*.tsbuildinfo
+/dev/.next
+/dev/next-env.d.ts
+
+# Tarballs of `pnpm pack`
+*.tgz
+
+# Coverage report of `vitest run --coverage`
+/coverage/
+
+# misc
+.DS_Store
+*.pem
+npm-debug.log*
+
+# local env files
+.env
+.env.*
+!.env.example
+
+# SQLite database files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

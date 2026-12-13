@@ -1,0 +1,1014 @@
+import type {
+  Access,
+  CollectionConfig,
+  Config,
+  Field,
+  FieldHook,
+  Payload,
+  PayloadRequest,
+  Where,
+} from 'payload'
+
+import { APIError } from 'payload'
+
+import type { PermissionMessages } from './messages.js'
+import type { Effective, GrantResolver, Permissions } from './permissions.js'
+
+import { defaultMessages } from './messages.js'
+import { relationID } from './permissions.js'
+import { anonymousSnapshot, MANAGE_GRANTS, MANAGE_ROLES, WILDCARD } from './snapshot.js'
+
+type DocumentID = number | string
+
+export interface SystemRole<TCapability extends string = string> {
+  /** The capabilities the role is created with. */
+  capabilities: readonly TCapability[]
+  /**
+   * The capabilities come from here on every start, and a write that changes them is
+   * refused. Without it, the role is created once and then belongs to the admins.
+   */
+  codeOwned?: boolean
+  description?: string
+  /** The stable identifier of the role. It cannot be changed or deleted while declared here. */
+  key: string
+  label?: string
+  /** The role must keep the wildcard, so that nobody can lock every administrator out by one edit. */
+  protected?: boolean
+}
+
+/** What `onChange` receives after roles or grants changed. */
+export interface PermissionChangeEvent {
+  /** The document after the change, or `null` after a delete. */
+  after: null | Record<string, unknown>
+  /** The document before the change, or `null` after a create. */
+  before: null | Record<string, unknown>
+  /** The collection the document is in. */
+  collection: string
+  /** `role`: a role document. `user`: the roles or capabilities on a user. `grant`: a scoped grant. */
+  kind: 'grant' | 'role' | 'user'
+  operation: 'create' | 'delete' | 'update'
+  req: PayloadRequest
+}
+
+export interface PermissionsPluginOptions<
+  TCapability extends string = string,
+  TScope extends string = string,
+> {
+  admin?: {
+    /**
+     * Shows capability lists as a picker in the admin panel. It is a custom field
+     * component, so the host's import map must be regenerated. `false` leaves the
+     * plain tag input of a text field.
+     * @default true
+     */
+    capabilityPicker?: boolean
+    /** The admin navigation group of the roles and grants collections. */
+    group?: string
+  }
+  /** The role (by key) given to a user who is created without any role. */
+  defaultRole?: string
+  /**
+   * The endpoint that returns the current user's effective capabilities for the client
+   * provider, or `false` for none.
+   * @default { path: '/permissions/me' }
+   */
+  endpoint?: { path?: string } | false
+  /**
+   * Collections (declared in `definePermissions`) whose `access` the plugin sets from
+   * the declared actions. Other collections are never touched. List this plugin after
+   * the plugins that add those collections.
+   */
+  enforce?: readonly string[]
+  /** The role (by key) given to the user created while the collection has no users. */
+  firstUserRole?: string
+  /** Sources of grants besides the plugin's own storage. */
+  grantResolvers?: GrantResolver<TCapability, TScope>[]
+  /** The collection of scoped grants, or `false` to store none (resolvers only). */
+  grants?: { overrides?: (collection: CollectionConfig) => CollectionConfig; slug?: string } | false
+  /** Texts of the errors users can see; each replaces the English default. */
+  messages?: Partial<PermissionMessages>
+  /** Called after a role, a user's global roles or capabilities, or a scoped grant changed. */
+  onChange?: (event: PermissionChangeEvent) => Promise<void> | void
+  /**
+   * Called when stored data holds a capability the code does not define. The default
+   * logs a warning. The capability grants nothing either way.
+   */
+  onUnknownCapability?: (info: { capabilities: string[]; payload: Payload; source: string }) => void
+  /**
+   * How long an instance may use its copy of the roles, in milliseconds. This is the
+   * longest a role edit made on another instance can go unnoticed. `0` reloads the
+   * roles on every request that makes a check.
+   * @default 5000
+   */
+  roleCacheTtlMs?: number
+  /** The roles collection. */
+  roles?: { overrides?: (collection: CollectionConfig) => CollectionConfig; slug?: string }
+  /**
+   * A way in that does not depend on stored roles: users for whom this returns `true`
+   * pass every check. Called once per request.
+   */
+  superAdmin?: (args: {
+    payload: Payload
+    req?: PayloadRequest
+    user: Record<string, unknown>
+  }) => boolean | Promise<boolean>
+  /** Roles that must exist. They are created on start and cannot be deleted or re-keyed. */
+  systemRoles?: readonly SystemRole<TCapability>[]
+  /**
+   * The auth collections whose users can hold roles and grants.
+   * @default [config.admin.user ?? 'users']
+   */
+  userCollections?: readonly string[]
+  /** Names of the fields added to the user collections. */
+  userFields?: { capabilities?: string; effective?: string; roles?: string }
+}
+
+/** Marks the plugin's own role sync on `req.context`, which requests cannot set. */
+const SYNC_CONTEXT = 'permissionsSystemRoleSync'
+
+const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : [])
+
+const idList = (value: unknown): string[] =>
+  (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value])
+    .map(relationID)
+    .filter((id): id is DocumentID => id !== undefined)
+    .map(String)
+
+/** Finds a named field at the top level of a document, looking through layout-only wrappers. */
+const findField = (fields: Field[], name: string): Field | undefined => {
+  for (const field of fields) {
+    if ('name' in field && field.name === name) {
+      return field
+    }
+    if (field.type === 'row' || field.type === 'collapsible') {
+      const found = findField(field.fields, name)
+      if (found) {
+        return found
+      }
+    }
+    if (field.type === 'tabs') {
+      for (const tab of field.tabs) {
+        if (!('name' in tab && tab.name)) {
+          const found = findField(tab.fields, name)
+          if (found) {
+            return found
+          }
+        }
+      }
+    }
+  }
+  return undefined
+}
+
+const addFieldHook = (field: Field, kind: 'beforeChange' | 'beforeValidate', hook: FieldHook): void => {
+  const target = field as { hooks?: Partial<Record<string, FieldHook[]>> }
+  target.hooks = { ...target.hooks, [kind]: [...(target.hooks?.[kind] ?? []), hook] }
+}
+
+/**
+ * Adds roles, grants and their guards to a Payload config, and connects `perms` to them.
+ *
+ * It adds a roles collection, a grants collection (when anything is scoped), three
+ * fields on each user collection and one endpoint. It sets `access` only on the
+ * collections listed in `enforce`.
+ */
+export const permissionsPlugin =
+  <TCapability extends string, TScope extends string, TSlug extends string>(
+    perms: Permissions<TCapability, TScope, TSlug>,
+    options: PermissionsPluginOptions<TCapability, TScope> = {},
+  ) =>
+  (incoming: Config): Config => {
+    const messages: PermissionMessages = { ...defaultMessages, ...options.messages }
+    const rolesSlug = options.roles?.slug ?? 'roles'
+    const userCollections = [...(options.userCollections ?? [incoming.admin?.user ?? 'users'])]
+    const fields = {
+      capabilities: options.userFields?.capabilities ?? 'capabilities',
+      effective: options.userFields?.effective ?? 'permissions',
+      roles: options.userFields?.roles ?? 'roles',
+    }
+    const scopeCollections = perms.scopeCollections()
+    const grantsSlug =
+      options.grants === false || scopeCollections.length === 0
+        ? null
+        : (options.grants?.slug ?? 'permission-grants')
+    const holderCollections = [...new Set([...userCollections, ...perms.groupCollections()])]
+    const systemRoles = new Map((options.systemRoles ?? []).map((role) => [role.key, role]))
+    const pickerEnabled = options.admin?.capabilityPicker !== false
+
+    for (const role of systemRoles.values()) {
+      const unknown = role.capabilities.filter((capability) => !perms.isKnown(capability))
+      if (unknown.length > 0) {
+        throw new Error(
+          `permissionsPlugin: the system role "${role.key}" lists unknown capabilities: ${unknown.join(', ')}.`,
+        )
+      }
+      if (role.protected && !role.capabilities.includes(WILDCARD as TCapability)) {
+        throw new Error(`permissionsPlugin: the protected role "${role.key}" must list "*".`)
+      }
+    }
+    for (const key of [options.defaultRole, options.firstUserRole]) {
+      if (key !== undefined && !systemRoles.has(key)) {
+        throw new Error(
+          `permissionsPlugin: the role "${key}" is used as a default but is not in systemRoles, so it may not exist.`,
+        )
+      }
+    }
+
+    perms.bind({
+      fields,
+      grantsSlug,
+      onUnknownCapability:
+        options.onUnknownCapability ??
+        (({ capabilities, payload, source }) =>
+          payload.logger.warn(
+            `payload-permissions: ${source} holds capabilities the code does not define: ${capabilities.join(', ')}`,
+          )),
+      resolvers: (options.grantResolvers ?? []) as GrantResolver[],
+      roleCacheTtlMs: options.roleCacheTtlMs ?? 5000,
+      rolesSlug,
+      superAdmin: options.superAdmin,
+      userCollections,
+    })
+
+    const forbidden = (message: string) => new APIError(message, 403)
+    const invalid = (message: string) => new APIError(message, 400)
+    const manageRoles = MANAGE_ROLES as TCapability
+    const manageGrants = MANAGE_GRANTS as TCapability
+
+    const notify = async (event: PermissionChangeEvent): Promise<void> => {
+      await options.onChange?.(event)
+    }
+
+    /** The picker component for a capability list, when the host has not switched it off. */
+    const capabilityFieldAdmin = (description: string) => ({
+      description,
+      ...(pickerEnabled
+        ? {
+            components: {
+              Field: {
+                clientProps: {
+                  options: [WILDCARD, ...perms.capabilities].map((value) => ({ label: value, value })),
+                },
+                path: '@xtr-dev/payload-permissions/admin#CapabilitiesField',
+              },
+            },
+          }
+        : {}),
+    })
+
+    /** Refuses capabilities that are new to the stored list and that the code does not define. */
+    const refuseUnknown = (next: string[], previous: string[], req: PayloadRequest): void => {
+      const unknown = next.filter(
+        (capability) => !perms.isKnown(capability) && !previous.includes(capability),
+      )
+      if (unknown.length > 0) {
+        throw invalid(messages.unknownCapability({ capabilities: unknown, req }))
+      }
+    }
+
+    const holds = (effective: Effective, capability: string, scope?: { collection: string; id: DocumentID }) => {
+      if (effective.global.has(WILDCARD) || effective.global.has(capability)) {
+        return true
+      }
+      const held = scope && effective.scoped.get(scope.collection)?.get(String(scope.id))?.capabilities
+      return Boolean(held && (held.has(WILDCARD) || held.has(capability)))
+    }
+
+    /** The capabilities of the roles with these ids. */
+    const capabilitiesOfRoles = async (req: PayloadRequest, roleIDs: string[]): Promise<string[]> => {
+      if (roleIDs.length === 0) {
+        return []
+      }
+      const catalogue = await perms.roles(req.payload, req)
+      return roleIDs.flatMap((id) => catalogue.byId.get(id)?.capabilities ?? [])
+    }
+
+    /** Throws unless the request's user holds every one of these capabilities (in `scope`, or globally). */
+    const requireHolds = async (
+      req: PayloadRequest,
+      capabilities: string[],
+      scope?: { collection: string; id: DocumentID },
+    ): Promise<void> => {
+      const effective = await perms.effective(req)
+      const missing = [...new Set(capabilities)].filter(
+        (capability) => !holds(effective, capability, scope),
+      )
+      if (missing.length > 0) {
+        throw forbidden(messages.cannotGrant({ capabilities: missing, req }))
+      }
+    }
+
+    // -------------------------------------------------------------------------------
+    // Roles collection
+    // -------------------------------------------------------------------------------
+
+    const rolesCollection: CollectionConfig = {
+      slug: rolesSlug,
+      access: {
+        create: perms.can(manageRoles),
+        delete: perms.can(manageRoles),
+        // Labels and keys are needed by the role picker on a user or grant. What a role
+        // allows is behind the field access of `capabilities`.
+        read: ({ req }) => Boolean(req.user),
+        update: perms.can(manageRoles),
+      },
+      admin: {
+        defaultColumns: ['label', 'key', 'system', 'updatedAt'],
+        group: options.admin?.group,
+        useAsTitle: 'label',
+      },
+      fields: [
+        {
+          name: 'key',
+          type: 'text',
+          admin: { description: 'Stable identifier that code refers to.' },
+          index: true,
+          required: true,
+          unique: true,
+        },
+        { name: 'label', type: 'text', required: true },
+        { name: 'description', type: 'textarea' },
+        {
+          name: 'capabilities',
+          type: 'text',
+          access: {
+            read: async ({ req }) =>
+              (await perms.has(req, manageRoles)) ||
+              (await perms.has(req, manageGrants, { anyScope: true })),
+          },
+          admin: capabilityFieldAdmin('What every holder of this role may do. "*" is everything.'),
+          hasMany: true,
+          hooks: {
+            beforeValidate: [
+              async ({ operation, originalDoc, overrideAccess, req, value }) => {
+                const next = stringList(value)
+                const previous = stringList(originalDoc?.capabilities)
+                if (value === undefined || operation === 'read') {
+                  return value
+                }
+                refuseUnknown(next, previous, req)
+                // Somebody who may edit roles could otherwise add a capability to a role
+                // they hold themselves, and so hold everything.
+                if (!overrideAccess) {
+                  await requireHolds(
+                    req,
+                    next.filter((capability) => !previous.includes(capability)),
+                  )
+                }
+                return value
+              },
+            ],
+          },
+        },
+        {
+          name: 'system',
+          type: 'checkbox',
+          access: { create: () => false, update: () => false },
+          admin: {
+            description: 'Declared in code. A system role cannot be deleted and keeps its key.',
+            readOnly: true,
+          },
+          defaultValue: false,
+        },
+      ],
+      hooks: {
+        afterChange: [
+          async ({ doc, operation, previousDoc, req }) => {
+            perms.invalidateRoles(req.payload)
+            perms.forget(req)
+            await notify({
+              after: doc,
+              before: operation === 'create' ? null : previousDoc,
+              collection: rolesSlug,
+              kind: 'role',
+              operation,
+              req,
+            })
+          },
+        ],
+        afterDelete: [
+          async ({ doc, req }) => {
+            perms.invalidateRoles(req.payload)
+            perms.forget(req)
+            await notify({
+              after: null,
+              before: doc,
+              collection: rolesSlug,
+              kind: 'role',
+              operation: 'delete',
+              req,
+            })
+          },
+        ],
+        // These guards protect the installation from being locked out, so they apply to
+        // every write, also to server code that overrides access.
+        beforeChange: [
+          ({ context, data, operation, originalDoc, req }) => {
+            const storedKey = operation === 'update' ? String(originalDoc?.key) : undefined
+            if (storedKey !== undefined && systemRoles.has(storedKey)) {
+              if (data.key !== undefined && data.key !== storedKey) {
+                throw invalid(messages.systemRoleKey({ key: storedKey, req }))
+              }
+            }
+            const key = storedKey ?? String(data.key)
+            const declared = systemRoles.get(key)
+            if (declared && data.capabilities !== undefined && !context[SYNC_CONTEXT]) {
+              const next = stringList(data.capabilities)
+              if (declared.protected && !next.includes(WILDCARD)) {
+                throw invalid(messages.protectedRole({ key, req }))
+              }
+              const previous = stringList(originalDoc?.capabilities)
+              const changed =
+                next.length !== previous.length || next.some((capability) => !previous.includes(capability))
+              if (declared.codeOwned && operation === 'update' && changed) {
+                throw invalid(messages.codeOwnedRole({ key, req }))
+              }
+            }
+            // The flag is for display. It follows the declaration, so that a client
+            // cannot set or clear it.
+            data.system = systemRoles.has(String(data.key ?? key))
+            return data
+          },
+        ],
+        beforeDelete: [
+          async ({ id, req }) => {
+            const role = await req.payload.findByID({
+              id,
+              collection: rolesSlug,
+              depth: 0,
+              disableErrors: true,
+              overrideAccess: true,
+              req,
+            })
+            const key = role ? String((role as Record<string, unknown>).key) : undefined
+            if (key !== undefined && systemRoles.has(key)) {
+              throw invalid(messages.systemRoleDelete({ key, req }))
+            }
+          },
+        ],
+      },
+    }
+
+    // -------------------------------------------------------------------------------
+    // Fields on the user collections
+    // -------------------------------------------------------------------------------
+
+    /** The user concerned, or somebody who manages global grants. */
+    const selfOrManager =
+      (userCollection: string) =>
+      async ({ id, doc, req }: { doc?: { id?: unknown }; id?: DocumentID; req: PayloadRequest }) => {
+        const documentID = id ?? relationID(doc?.id)
+        if (
+          req.user &&
+          req.user.collection === userCollection &&
+          documentID !== undefined &&
+          String(req.user.id) === String(documentID)
+        ) {
+          return true
+        }
+        return perms.has(req, manageGrants)
+      }
+
+    const userFields = (userCollection: string): Field[] => [
+      {
+        name: fields.roles,
+        type: 'relationship',
+        access: {
+          create: perms.canField(manageGrants),
+          read: selfOrManager(userCollection),
+          update: perms.canField(manageGrants),
+        },
+        admin: { description: 'Roles this user holds everywhere.' },
+        hasMany: true,
+        hooks: {
+          beforeValidate: [
+            async ({ operation, originalDoc, overrideAccess, req, value }) => {
+              if (value === undefined || operation === 'read' || overrideAccess) {
+                return value
+              }
+              const previous = idList(originalDoc?.[fields.roles])
+              const added = idList(value).filter((id) => !previous.includes(id))
+              await requireHolds(req, await capabilitiesOfRoles(req, added))
+              return value
+            },
+          ],
+        },
+        relationTo: rolesSlug,
+      },
+      {
+        name: fields.capabilities,
+        type: 'text',
+        access: {
+          create: perms.canField(manageGrants),
+          read: selfOrManager(userCollection),
+          update: perms.canField(manageGrants),
+        },
+        admin: capabilityFieldAdmin('Capabilities this user holds everywhere, besides those of the roles.'),
+        hasMany: true,
+        hooks: {
+          beforeValidate: [
+            async ({ operation, originalDoc, overrideAccess, req, value }) => {
+              if (value === undefined || operation === 'read') {
+                return value
+              }
+              const next = stringList(value)
+              const previous = stringList(originalDoc?.[fields.capabilities])
+              refuseUnknown(next, previous, req)
+              if (!overrideAccess) {
+                await requireHolds(
+                  req,
+                  next.filter((capability) => !previous.includes(capability)),
+                )
+              }
+              return value
+            },
+          ],
+        },
+      },
+      {
+        name: fields.effective,
+        type: 'json',
+        access: {
+          create: () => false,
+          read: selfOrManager(userCollection),
+          update: () => false,
+        },
+        admin: { hidden: true },
+        hooks: {
+          afterRead: [
+            async ({ findMany, originalDoc, req }) => {
+              // In a list this would cost a grants query per row. Single reads are
+              // what the admin panel and the JWT strategy do for the current user.
+              if (findMany || !originalDoc || originalDoc.id === undefined) {
+                return undefined
+              }
+              return perms.snapshot({
+                payload: req.payload,
+                req,
+                user: { ...originalDoc, collection: userCollection },
+              })
+            },
+          ],
+        },
+        virtual: true,
+      },
+    ]
+
+    const withUserFields = (collection: CollectionConfig): CollectionConfig => ({
+      ...collection,
+      fields: [...collection.fields, ...userFields(collection.slug)],
+      hooks: {
+        ...collection.hooks,
+        afterChange: [
+          ...(collection.hooks?.afterChange ?? []),
+          async ({ doc, operation, previousDoc, req }) => {
+            const changed = [fields.roles, fields.capabilities].some(
+              (name) =>
+                JSON.stringify(idList(doc?.[name]).sort()) !==
+                JSON.stringify(idList(operation === 'create' ? [] : previousDoc?.[name]).sort()),
+            )
+            if (changed) {
+              perms.forget(req)
+              await notify({
+                after: doc,
+                before: operation === 'create' ? null : previousDoc,
+                collection: collection.slug,
+                kind: 'user',
+                operation,
+                req,
+              })
+            }
+          },
+        ],
+        beforeChange: [
+          ...(collection.hooks?.beforeChange ?? []),
+          // Runs after the field access and field hooks above, so a role put here is
+          // the plugin's own choice and not something the client asked for.
+          async ({ data, operation, req }) => {
+            if (operation !== 'create' || idList(data[fields.roles]).length > 0) {
+              return data
+            }
+            let key = options.defaultRole
+            if (options.firstUserRole) {
+              const { totalDocs } = await req.payload.count({
+                collection: collection.slug,
+                overrideAccess: true,
+                req,
+              })
+              if (totalDocs === 0) {
+                key = options.firstUserRole
+              }
+            }
+            if (key) {
+              const {
+                docs: [role],
+              } = await req.payload.find({
+                collection: rolesSlug,
+                depth: 0,
+                limit: 1,
+                overrideAccess: true,
+                req,
+                where: { key: { equals: key } },
+              })
+              if (role) {
+                data[fields.roles] = [role.id]
+              }
+            }
+            return data
+          },
+        ],
+      },
+    })
+
+    // -------------------------------------------------------------------------------
+    // Grants collection
+    // -------------------------------------------------------------------------------
+
+    /** The grants in the scopes where the user manages grants. */
+    const managedGrants = (effective: Effective): undefined | Where => {
+      const branches: Where[] = []
+      for (const [collection, byId] of effective.scoped) {
+        const ids = [...byId.values()]
+          .filter(({ capabilities }) => capabilities.has(WILDCARD) || capabilities.has(MANAGE_GRANTS))
+          .map(({ id }) => id)
+        if (ids.length > 0) {
+          branches.push({
+            and: [{ 'scope.relationTo': { equals: collection } }, { 'scope.value': { in: ids } }],
+          })
+        }
+      }
+      if (branches.length === 0) {
+        return undefined
+      }
+      return branches.length === 1 ? branches[0] : { or: branches }
+    }
+
+    const grantsWrite: Access = async ({ req }) => {
+      const effective = await perms.effective(req)
+      if (!effective.user) {
+        return false
+      }
+      if (holds(effective, MANAGE_GRANTS)) {
+        return true
+      }
+      // On create Payload reads this constraint as consent; the hook on `scope` then
+      // checks the scope the new grant names.
+      return managedGrants(effective) ?? false
+    }
+
+    const ownGrants: Access = ({ req }) => {
+      if (!req.user || !userCollections.includes(req.user.collection)) {
+        return false
+      }
+      const own: Where = {
+        and: [
+          { 'holder.relationTo': { equals: req.user.collection } },
+          { 'holder.value': { equals: req.user.id } },
+        ],
+      }
+      return own
+    }
+
+    const grantsCollection: CollectionConfig | null = grantsSlug
+      ? {
+          slug: grantsSlug,
+          access: {
+            create: grantsWrite,
+            delete: grantsWrite,
+            read: perms.anyOf(grantsWrite, ownGrants),
+            update: grantsWrite,
+          },
+          admin: {
+            defaultColumns: ['holder', 'scope', 'roles', 'capabilities'],
+            description:
+              'What a user or group may do within one scope: a team, a workspace, a single document. Global roles are on the user.',
+            group: options.admin?.group,
+          },
+          fields: [
+            {
+              name: 'holder',
+              type: 'relationship',
+              admin: { description: 'Who holds the grant: a user, or a group whose members all hold it.' },
+              index: true,
+              relationTo: holderCollections,
+              required: true,
+            },
+            {
+              name: 'scope',
+              type: 'relationship',
+              admin: { description: 'Where the grant holds: the one document it is limited to.' },
+              hooks: {
+                beforeValidate: [
+                  async ({ data, operation, originalDoc, overrideAccess, req, value }) => {
+                    if (operation === 'read') {
+                      return value
+                    }
+                    const merged = { ...originalDoc, ...data } as Record<string, unknown>
+                    const capabilities = stringList(merged.capabilities)
+                    refuseUnknown(capabilities, stringList(originalDoc?.capabilities), req)
+                    if (overrideAccess) {
+                      return value
+                    }
+                    const scope = (value ?? originalDoc?.scope) as
+                      | { relationTo?: string; value?: unknown }
+                      | undefined
+                    const id = relationID(scope?.value)
+                    if (!scope?.relationTo || id === undefined) {
+                      // Left to the `required` validation.
+                      return value
+                    }
+                    // The writer must manage grants in this scope, and can pass on
+                    // only what they hold there (or everywhere) themselves.
+                    await requireHolds(
+                      req,
+                      [
+                        MANAGE_GRANTS,
+                        ...capabilities,
+                        ...(await capabilitiesOfRoles(req, idList(merged.roles))),
+                      ],
+                      { id, collection: scope.relationTo },
+                    )
+                    return value
+                  },
+                ],
+              },
+              index: true,
+              relationTo: scopeCollections,
+              required: true,
+            },
+            { name: 'roles', type: 'relationship', hasMany: true, relationTo: rolesSlug },
+            {
+              name: 'capabilities',
+              type: 'text',
+              admin: capabilityFieldAdmin('Capabilities held within the scope, besides those of the roles.'),
+              hasMany: true,
+            },
+          ],
+          hooks: {
+            afterChange: [
+              async ({ doc, operation, previousDoc, req }) => {
+                perms.forget(req)
+                await notify({
+                  after: doc,
+                  before: operation === 'create' ? null : previousDoc,
+                  collection: grantsSlug,
+                  kind: 'grant',
+                  operation,
+                  req,
+                })
+              },
+            ],
+            afterDelete: [
+              async ({ doc, req }) => {
+                perms.forget(req)
+                await notify({
+                  after: null,
+                  before: doc,
+                  collection: grantsSlug,
+                  kind: 'grant',
+                  operation: 'delete',
+                  req,
+                })
+              },
+            ],
+          },
+        }
+      : null
+
+    // -------------------------------------------------------------------------------
+    // Host collections
+    // -------------------------------------------------------------------------------
+
+    const collections = [...(incoming.collections ?? [])]
+    const indexOf = (slug: string, why: string): number => {
+      const index = collections.findIndex((collection) => collection.slug === slug)
+      if (index === -1) {
+        throw new Error(
+          `permissionsPlugin: the collection "${slug}" (${why}) is not in the config. If another plugin adds it, list permissionsPlugin after that plugin.`,
+        )
+      }
+      return index
+    }
+    const replace = (slug: string, why: string, change: (collection: CollectionConfig) => CollectionConfig) => {
+      const index = indexOf(slug, why)
+      collections[index] = change(collections[index])
+    }
+
+    for (const slug of userCollections) {
+      replace(slug, 'a user collection', withUserFields)
+    }
+
+    /** Deletes the grants that point at a deleted document, as holder or as scope. */
+    const cleanUp = (slug: string, sides: Array<'holder' | 'scope'>) => {
+      if (!grantsSlug) {
+        return
+      }
+      replace(slug, 'a holder or scope of grants', (collection) => ({
+        ...collection,
+        hooks: {
+          ...collection.hooks,
+          afterDelete: [
+            ...(collection.hooks?.afterDelete ?? []),
+            async ({ id, req }) => {
+              await req.payload.delete({
+                collection: grantsSlug,
+                overrideAccess: true,
+                req,
+                where: {
+                  or: sides.map((side) => ({
+                    and: [{ [`${side}.relationTo`]: { equals: slug } }, { [`${side}.value`]: { equals: id } }],
+                  })),
+                },
+              })
+            },
+          ],
+        },
+      }))
+    }
+    for (const slug of new Set([...holderCollections, ...scopeCollections])) {
+      cleanUp(slug, [
+        ...(holderCollections.includes(slug) ? (['holder'] as const) : []),
+        ...(scopeCollections.includes(slug) ? (['scope'] as const) : []),
+      ])
+    }
+
+    for (const [slug, declaration] of perms.collections) {
+      const createCapability = `${slug}:create`
+      // Create access judges the data the client sent. This hook judges the data that
+      // is about to be stored, after the host's hooks, for writes under access control.
+      if (declaration.scopeFields.length > 0 && declaration.actions.includes('create')) {
+        replace(slug, 'declared with scopedBy', (collection) => {
+          const copy = { ...collection, fields: structuredCloneFields(collection.fields) }
+          const anchor = findField(copy.fields, declaration.scopeFields[0].field)
+          if (!anchor) {
+            throw new Error(
+              `permissionsPlugin: "${slug}" is scoped by the field "${declaration.scopeFields[0].field}", which it does not have at its top level.`,
+            )
+          }
+          addFieldHook(anchor, 'beforeChange', async ({ data, operation, overrideAccess, req, value }) => {
+            if (operation === 'create' && !overrideAccess) {
+              const effective = await perms.effective(req)
+              if (!perms.createAllowed(effective, createCapability, slug, data, false)) {
+                throw forbidden(messages.outsideScope({ capability: createCapability, req }))
+              }
+            }
+            return value
+          })
+          return copy
+        })
+      }
+      if (declaration.creatorCapabilities.length > 0 && grantsSlug) {
+        replace(slug, 'declared with creatorCapabilities', (collection) => ({
+          ...collection,
+          hooks: {
+            ...collection.hooks,
+            afterChange: [
+              ...(collection.hooks?.afterChange ?? []),
+              async ({ doc, operation, req }) => {
+                if (
+                  operation === 'create' &&
+                  req.user &&
+                  userCollections.includes(req.user.collection)
+                ) {
+                  await req.payload.create({
+                    collection: grantsSlug,
+                    data: {
+                      capabilities: [...declaration.creatorCapabilities],
+                      holder: { relationTo: req.user.collection, value: req.user.id },
+                      scope: { relationTo: slug, value: doc.id },
+                    },
+                    overrideAccess: true,
+                    req,
+                  })
+                  perms.forget(req)
+                }
+                return doc
+              },
+            ],
+          },
+        }))
+      }
+    }
+
+    for (const slug of options.enforce ?? []) {
+      if (!perms.collections.get(slug)?.actions.length) {
+        throw new Error(
+          `permissionsPlugin: "${slug}" is in enforce but has no actions declared in definePermissions.`,
+        )
+      }
+      replace(slug, 'listed in enforce', (collection) => {
+        const access = perms.crud(slug as TSlug)
+        return {
+          ...collection,
+          access: {
+            ...collection.access,
+            ...access,
+            // Versions hold the same data as the documents, so they follow `read`.
+            ...(access.read ? { readVersions: access.read } : {}),
+          },
+        }
+      })
+    }
+
+    // -------------------------------------------------------------------------------
+    // Config
+    // -------------------------------------------------------------------------------
+
+    const applyOverrides = (
+      collection: CollectionConfig,
+      overrides?: (collection: CollectionConfig) => CollectionConfig,
+    ) => (overrides ? overrides(collection) : collection)
+
+    collections.push(applyOverrides(rolesCollection, options.roles?.overrides))
+    if (grantsCollection) {
+      collections.push(
+        applyOverrides(
+          grantsCollection,
+          options.grants === false ? undefined : options.grants?.overrides,
+        ),
+      )
+    }
+
+    const endpoints = [...(incoming.endpoints ?? [])]
+    if (options.endpoint !== false) {
+      endpoints.push({
+        handler: async (req) =>
+          Response.json(req.user ? await perms.snapshot(req) : anonymousSnapshot({ ...perms.scopeTypes }), {
+            // The answer differs per user and must never come from a shared cache.
+            headers: { 'Cache-Control': 'private, no-store' },
+          }),
+        method: 'get',
+        path: options.endpoint?.path ?? '/permissions/me',
+      })
+    }
+
+    const syncSystemRoles = async (payload: Payload): Promise<void> => {
+      for (const role of systemRoles.values()) {
+        const {
+          docs: [existing],
+        } = await payload.find({
+          collection: rolesSlug,
+          depth: 0,
+          limit: 1,
+          overrideAccess: true,
+          where: { key: { equals: role.key } },
+        })
+        const data = {
+          capabilities: [...role.capabilities],
+          description: role.description,
+          key: role.key,
+          label: role.label ?? role.key,
+        }
+        try {
+          if (!existing) {
+            await payload.create({ collection: rolesSlug, context: { [SYNC_CONTEXT]: true }, data })
+          } else if (role.codeOwned) {
+            await payload.update({
+              id: existing.id,
+              collection: rolesSlug,
+              context: { [SYNC_CONTEXT]: true },
+              data: { capabilities: data.capabilities },
+            })
+          }
+        } catch (error) {
+          // Two instances starting together both try to create the role; the unique
+          // key lets one win. Anything else is a real failure.
+          const { totalDocs } = await payload.count({
+            collection: rolesSlug,
+            overrideAccess: true,
+            where: { key: { equals: role.key } },
+          })
+          if (totalDocs === 0) {
+            throw error
+          }
+        }
+      }
+      perms.invalidateRoles(payload)
+    }
+
+    return {
+      ...incoming,
+      collections,
+      endpoints,
+      onInit: async (payload) => {
+        await incoming.onInit?.(payload)
+        await syncSystemRoles(payload)
+      },
+    }
+  }
+
+/**
+ * Copies a field list deeply enough that adding a hook to one field does not change the
+ * host's own field objects, which it may share between collections.
+ */
+const structuredCloneFields = (fields: Field[]): Field[] =>
+  fields.map((field) => {
+    const copy = { ...field } as Field
+    if ('fields' in copy && Array.isArray(copy.fields) && (copy.type === 'row' || copy.type === 'collapsible')) {
+      copy.fields = structuredCloneFields(copy.fields)
+    }
+    if (copy.type === 'tabs') {
+      copy.tabs = copy.tabs.map((tab) => ({ ...tab, fields: structuredCloneFields(tab.fields) }))
+    }
+    return copy
+  })
