@@ -50,7 +50,7 @@
     "build": "pnpm build:types && pnpm build:swc",
     "build:swc": "swc ./src -d ./dist --config-file .swcrc --strip-leading-paths",
     "build:types": "tsc -p tsconfig.build.json",
-    "clean": "rimraf {dist,*.tsbuildinfo}",
+    "clean": "rimraf --glob \"{dist,*.tsbuildinfo}\"",
     "dev": "next dev dev",
     "dev:generate-importmap": "cross-env PAYLOAD_CONFIG_PATH=./dev/payload.config.ts payload generate:importmap",
     "knip": "knip && knip --production",
@@ -67,12 +67,12 @@
     "@payloadcms/db-mongodb": "3.96.0",
     "@payloadcms/db-postgres": "3.96.0",
     "@payloadcms/db-sqlite": "3.96.0",
-    "@payloadcms/eslint-config": "3.9.0",
+    "@payloadcms/eslint-config": "3.28.0",
     "@payloadcms/next": "3.96.0",
     "@payloadcms/plugin-multi-tenant": "3.96.0",
     "@payloadcms/richtext-lexical": "3.96.0",
     "@payloadcms/ui": "3.96.0",
-    "@swc/cli": "0.6.0",
+    "@swc/cli": "0.8.2",
     "@swc/core": "^1.15.0",
     "@types/node": "^22.5.4",
     "@types/react": "19.1.8",
@@ -84,10 +84,10 @@
     "@xtr-dev/payload-mailing": "0.13.0",
     "@xtr-dev/payload-notifications": "0.5.0",
     "@xtr-dev/payload-tx": "0.2.2",
-    "cross-env": "^7.0.3",
+    "cross-env": "^10.1.0",
     "eslint": "^9.23.0",
     "graphql": "^16.8.1",
-    "happy-dom": "20.14.6",
+    "happy-dom": "21.0.4",
     "knip": "6.55.0",
     "mongodb-memory-server": "10.1.4",
     "next": "16.4.6",
@@ -95,10 +95,10 @@
     "prettier": "^3.4.2",
     "react": "19.1.10",
     "react-dom": "19.1.10",
-    "rimraf": "3.0.2",
+    "rimraf": "6.1.5",
     "sharp": "0.35.5",
-    "typescript": "5.7.3",
-    "vitest": "^4.1.12"
+    "typescript": "5.9.3",
+    "vitest": "^5.1.2"
   },
   "peerDependencies": {
     "@payloadcms/ui": "^3.50.0",
@@ -145,7 +145,15 @@
       "esbuild",
       "unrs-resolver",
       "mongodb-memory-server"
-    ]
+    ],
+    "overrides": {
+      "@eslint/plugin-kit@<0.3.4": "0.3.4",
+      "dompurify@<3.5.0": "^3.5.0",
+      "esbuild@<0.25.0": "^0.25.0",
+      "happy-dom@<21.0.4": "21.0.4",
+      "minimatch@>=7.0.0 <11.0.10": "11.0.10",
+      "mongodb@>=6.11.0 <6.22.0": "6.22.0"
+    }
   },
   "registry": "https://registry.npmjs.org/",
   "packageManager": "pnpm@10.12.4+sha512.5ea8b0deed94ed68691c9bad4c955492705c5eeb8a87ef86bc62c74a26b037b08ff9570f108b2e4dbd1dd1a9186fea925e527f141c648e85af45631074680184"
