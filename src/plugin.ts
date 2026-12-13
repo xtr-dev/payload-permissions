@@ -145,6 +145,23 @@ export interface PermissionsPluginOptions<
   userFields?: { capabilities?: string; effective?: string; roles?: string }
 }
 
+/**
+ * Whether a query constrains the field `name`: as a key of the query itself or of a
+ * branch of its `and` and `or`. The values of a constraint are not searched, since a
+ * client chooses them freely.
+ */
+const constrainsField = (where: unknown, name: string): boolean => {
+  if (Array.isArray(where)) {
+    return where.some((branch) => constrainsField(branch, name))
+  }
+  if (!where || typeof where !== 'object') {
+    return false
+  }
+  return Object.entries(where).some(
+    ([key, value]) => key === name || ((key === 'and' || key === 'or') && constrainsField(value, name)),
+  )
+}
+
 /** Marks the plugin's own role sync on `req.context`, which requests cannot set. */
 const SYNC_CONTEXT = 'permissionsSystemRoleSync'
 
@@ -715,16 +732,28 @@ export const permissionsPlugin =
           // Payload finds the user of an API key with a list query, in which the field
           // hook above leaves the snapshot out. Without it the user of such a request
           // would fail every synchronous check (`userHas`, `userIsSuperUser`) that the
-          // same user passes after a login. That one lookup is recognised by all of:
-          // nobody is authenticated yet, the request carries a key for this collection,
-          // and the query is on `apiKeyIndex`, a field Payload lets no client query.
+          // same user passes after a login.
+          //
+          // Setting the field here bypasses its read access, so the hook must act on
+          // that one lookup and on no list a client can ask for. The lookup is
+          // recognised by all of:
+          // - nobody is authenticated yet;
+          // - the query constrains `apiKeyIndex`. Payload refuses that field in a
+          //   client's query, and the query is read by its keys, so that the name of
+          //   the field as a value (`where[email][not_equals]=apiKeyIndex`) does not
+          //   count;
+          // - the request is the strategy's own. Newer Payload versions pass the
+          //   incoming request on, which carries the key for this collection. Older
+          //   ones (3.50) run the lookup as a Local API call of its own, which no
+          //   client can make.
           async ({ doc, findMany, query, req }) => {
             if (
               findMany &&
               !req.user &&
               doc?.id !== undefined &&
-              req.headers?.get('Authorization')?.startsWith(`${collection.slug} API-Key `) &&
-              JSON.stringify(query ?? {}).includes('"apiKeyIndex"')
+              constrainsField(query, 'apiKeyIndex') &&
+              (req.payloadAPI === 'local' ||
+                req.headers?.get('Authorization')?.startsWith(`${collection.slug} API-Key `))
             ) {
               doc[fields.effective] = await perms.snapshot({
                 payload: req.payload,

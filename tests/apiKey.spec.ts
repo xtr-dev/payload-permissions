@@ -76,7 +76,15 @@ describe('the user of a request with an API key', () => {
       ['no-such-key', 'users API-Key'],
       [keys.plain, 'Bearer'],
     ] as const) {
-      for (const query of ['', '?where[apiKeyIndex][exists]=true', '?where[or][0][apiKeyIndex][exists]=true&where[or][1][id][exists]=true']) {
+      for (const query of [
+        '',
+        '?where[apiKeyIndex][exists]=true',
+        '?where[or][0][apiKeyIndex][exists]=true&where[or][1][id][exists]=true',
+        // The name of the field as a value. It matches every user, so the rows are there
+        // to carry the field if the lookup were recognised by the text of the query.
+        '?where[email][not_equals]=apiKeyIndex',
+        '?where[or][0][email][not_equals]=apiKeyIndex&where[or][1][id][exists]=true',
+      ]) {
         const list = await withKey(`/users${query}`, key, scheme)
         for (const user of list.json.docs ?? []) {
           expect(user.permissions, `${scheme} ${query}`).toBeUndefined()
