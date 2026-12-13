@@ -195,7 +195,26 @@ Which collection applies: the `collection` option when given, otherwise the coll
 | update | incoming `data`, except for a bulk update on Payload 3.50.0 (see "Supported Payload versions") | The table above, and if `data` sets a scope field, every new value must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope they have no rights in. |
 | create | incoming `data` | Payload treats a `Where` from create access as "allowed", so the check never returns one. A scoped holder is allowed when the data names at least one scope and holds the capability in every scope it names. |
 
-`perms.crud(slug)` wires the right form to each operation, including `readVersions` when the collection declares `read`. `perms.canReadVersions(cap)` is the versions form by itself. `perms.can(cap)` uses the create form when `cap` is the declared `<slug>:create`, and `perms.canCreate(cap)` forces it for other capabilities.
+`perms.crud(slug)` wires the right form to each operation, and `readVersions` gets the versions form of `<slug>:read`. `perms.canReadVersions(cap)` is the versions form by itself. `perms.can(cap)` uses the create form when `cap` is the declared `<slug>:create`, and `perms.canCreate(cap)` forces it for other capabilities.
+
+### Undeclared actions are closed
+
+`perms.crud(slug)` returns a function for `create`, `read`, `update`, `delete` and `readVersions` whatever the collection declares. For an operation whose action is not in the declaration there is no capability to check, and the function is:
+
+| User | Result |
+|---|---|
+| No user | `false` |
+| A super user: `superAdmin` returns true, or `global` contains `*` | `true` |
+| Anyone else, whatever they hold in a scope | `false` |
+
+- **Why closed.** Payload's default for an operation without an access function is every logged-in user. With `teams: ['read', 'update']`, any user could create a team and delete another, and deleting a team deletes the grants it holds. A host that forgets an action must get a closed operation, not an open one.
+- **Why a holder of `*` everywhere passes.** The wildcard is defined as passing every check, and the plugin's own name for such a user is super user (`isSuperUser`, `superUser` in the snapshot). An installation whose administrators hold `*` through a role must be able to create the first team from the admin panel without setting `superAdmin`.
+- **Why `*` in a scope does not pass.** A scoped wildcard stands for every capability within that scope. An undeclared action is not a capability, so no grant can contain it, and no `Where` is ever returned for it. The lead of a team, who often holds `*` there, cannot delete the team unless `teams:delete` is declared and granted.
+- **`readVersions`** follows `read`: with `read` undeclared it is closed in the same way, because versions hold the same data as the documents.
+- **`admin` and `unlock`** are not set. Payload reads them only on auth collections, and they are not operations on a document: who may open the admin panel is `adminAccess`, and unlocking an account stays the host's rule.
+- **`enforce`** is `perms.crud(slug)` spread over the collection's existing `access`, so it follows the same rule: all five keys are replaced, and the other plugin's rule for an undeclared action is gone, not kept.
+- **The escape** is an access function of the host's own, set after the spread. `enforce` has none: a collection that should keep another plugin's rule for one operation is left out of `enforce`.
+- **The plugin's own writes** (system roles at start, the grant of `creatorCapabilities`, deleting the grants of a deleted holder or scope document) run with access overridden and are not affected. Custom capabilities, other action names and `perms.has` are not affected either.
 
 As a second check, the plugin adds a `beforeValidate` hook to the scope fields of every declared collection. It runs only when access control is not overridden, and does two things:
 
@@ -347,7 +366,7 @@ The plugin also refuses a configuration it cannot check safely: a `scopedBy` fie
 
 **The plugin leaves to the host**
 
-- Putting `access` on every collection, global and custom endpoint. A collection with no access function is open to any logged-in user, as in any Payload app. The plugin changes access only on the collections named in `enforce`.
+- Putting `access` on every collection, global and custom endpoint. A collection with no access function is open to any logged-in user, as in any Payload app. The plugin changes access only on the collections named in `enforce`. This includes scope and group collections: a `teams` collection without `access` lets any user delete a team, and with it the grants the team holds.
 - Code that calls the Local API with `overrideAccess: true`, including other plugins' endpoints that do so.
 - `readVersions` on collections whose access is written by hand: use `perms.canReadVersions`. `perms.can` would compare version ids with document ids there.
 - Trashed documents. Putting a user, a group or a scope document in Payload's trash runs no delete hook, so their grants stay until the document is deleted for good.

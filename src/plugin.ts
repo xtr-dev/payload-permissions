@@ -74,8 +74,10 @@ export interface PermissionsPluginOptions<
    */
   endpoint?: { path?: string } | false
   /**
-   * Collections (declared in `definePermissions`) whose `access` the plugin sets from
-   * the declared actions. Other collections are never touched. List this plugin after
+   * Collections (declared in `definePermissions`) on which the plugin itself puts
+   * `perms.crud(slug)`: `create`, `read`, `update`, `delete` and `readVersions` are
+   * replaced, and an operation whose action is not declared is closed to everyone
+   * except a super user. Other collections are never touched. List this plugin after
    * the plugins that add those collections.
    */
   enforce?: readonly string[]

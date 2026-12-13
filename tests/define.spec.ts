@@ -28,10 +28,12 @@ describe('definePermissions', () => {
     )
   })
 
-  it('builds access only for the declared actions among create, read, update and delete', () => {
-    // `readVersions` comes with `read`: Payload leaves it open to every logged-in user otherwise.
-    expect(Object.keys(perms.crud('tags')).sort()).toEqual(['create', 'read', 'readVersions'])
-    expect(Object.keys(perms.crud('notes')).sort()).toEqual(['read', 'readVersions'])
+  it('builds access for create, read, update, delete and readVersions, whatever is declared', () => {
+    // An undeclared action gets a function that closes the operation: Payload's default
+    // for an operation without one is every logged-in user.
+    const operations = ['create', 'delete', 'read', 'readVersions', 'update']
+    expect(Object.keys(perms.crud('tags')).sort()).toEqual(operations)
+    expect(Object.keys(perms.crud('notes')).sort()).toEqual(operations)
   })
 
   it('accepts declared capabilities and rejects others at compile time', () => {

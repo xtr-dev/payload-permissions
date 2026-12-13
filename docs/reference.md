@@ -61,7 +61,7 @@ In this table `ctx` is a `PayloadRequest` or `{ payload, user, req? }`. The help
 
 | Member | Returns | Notes |
 |---|---|---|
-| `crud(slug)` | `{ create?, read?, update?, delete?, readVersions? }` | Access functions for the declared actions among the four, and `readVersions` when `read` is declared. Throws for a collection that is not declared |
+| `crud(slug)` | `{ create, read, update, delete, readVersions }` | An access function for each of the five operations. A declared action among `create`, `read`, `update` and `delete` checks `<slug>:<action>`, and `readVersions` follows `read`. An operation whose action is not declared returns `false` for everyone except a super user. `admin` and `unlock` are not set. Throws for a collection that is not declared |
 | `can(capability, { collection? })` | `Access` | `true` for a user who holds the capability everywhere, a `Where` for one who holds it in some scopes, `false` otherwise. For the declared `<slug>:create` it behaves as `canCreate` |
 | `canCreate(capability, { collection? })` | `Access` | Never returns a `Where`. A scoped holder passes when the data names at least one scope and they hold the capability in every scope it names |
 | `canReadVersions(capability, { collection? })` | `Access` | `can` with its `Where` written for the versions of a collection |

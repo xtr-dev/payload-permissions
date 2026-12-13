@@ -73,15 +73,18 @@ describe('enforce', () => {
     expect((await rest(app, 'GET', '/pages', { token: admin.token })).json.totalDocs).toBe(1)
   })
 
-  it('leaves the other operations of that collection and all other collections alone', () => {
+  it('replaces the operations crud covers on that collection and leaves all other collections alone', () => {
     const pages = app.config.collections.find((collection) => collection.slug === 'pages')
     const comments = app.config.collections.find((collection) => collection.slug === 'comments')
     const organisations = app.config.collections.find((collection) => collection.slug === 'organisations')
     // Payload fills in its default for operations nobody set; the plugin's own are async.
-    expect(pages?.access.read.constructor.name).toBe('AsyncFunction')
-    expect(pages?.access.update.constructor.name).toBe('AsyncFunction')
-    expect(pages?.access.create).toBe(organisations?.access.create)
-    expect(pages?.access.delete).toBe(organisations?.access.delete)
+    // `pages` declares read and update: create and delete are replaced as well, by the
+    // function that closes an undeclared action.
+    for (const operation of ['create', 'read', 'update', 'delete', 'readVersions'] as const) {
+      expect(pages?.access[operation].constructor.name, operation).toBe('AsyncFunction')
+    }
+    expect(pages?.access.create).not.toBe(organisations?.access.create)
+    expect(pages?.access.unlock).toBe(organisations?.access.unlock)
     expect(comments?.access.update).toBe(organisations?.access.update)
   })
 })

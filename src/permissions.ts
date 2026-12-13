@@ -7,12 +7,18 @@ import { MANAGE_GRANTS, MANAGE_ROLES, snapshotHas, WILDCARD } from './snapshot.j
 
 type DocumentID = number | string
 
-/** The four operations `crud` builds access for. Other action names are allowed in a declaration. */
+/**
+ * The four operations `crud` checks a capability of the same name for. Other action names
+ * are allowed in a declaration, as capabilities the host checks itself.
+ */
 const CRUD_ACTIONS = ['create', 'read', 'update', 'delete'] as const
 type CrudAction = (typeof CRUD_ACTIONS)[number]
 
 interface CollectionDeclarationObject<TScope extends string = string> {
-  /** Action names; each becomes the capability `<slug>:<action>`. */
+  /**
+   * Action names; each becomes the capability `<slug>:<action>`. `perms.crud` closes the
+   * operations among `create`, `read`, `update` and `delete` that are not listed here.
+   */
   actions: readonly string[]
   /**
    * Capabilities of this collection that the creating user receives on the new document,
@@ -88,7 +94,15 @@ interface PermissionsDefinition<
   TCustom extends readonly string[],
   TScopes extends Record<string, ScopeTypeDeclaration>,
 > {
-  /** Capabilities per collection slug. Only the collections listed here get any. */
+  /**
+   * Capabilities per collection slug: a list of action names, or an object with
+   * `actions` and the scope options. Only the collections listed here get any.
+   *
+   * `perms.crud(slug)` and the `enforce` option check `create`, `read`, `update` and
+   * `delete` against the capability of that name, and refuse the ones left out of the
+   * list to everyone except a super user. List all four on a collection whose documents
+   * users create and delete.
+   */
   collections?: TCollections
   /** Capabilities that do not belong to a collection, such as `reports:export`. */
   custom?: TCustom
@@ -1090,27 +1104,48 @@ export class Permissions<
   }
 
   /**
-   * Access functions for the declared actions of a collection among create, read,
-   * update and delete, ready to spread into the collection's `access`. With a `read`
-   * action it also sets `readVersions`, which Payload would otherwise leave open to
-   * every logged-in user.
+   * The `access` of a collection: a function for each of `create`, `read`, `update`,
+   * `delete` and `readVersions`, ready to spread into the collection config.
+   *
+   * An operation whose action the collection declares in `definePermissions` checks the
+   * capability `<slug>:<action>`. An operation whose action is not declared is closed:
+   * its function answers `false` for everyone except a super user (a holder of `*`
+   * everywhere, or a user the `superAdmin` option accepts). Payload's own default would
+   * let every logged-in user through, so a forgotten action would be an open one.
+   * `readVersions` follows `read`, declared or not.
+   *
+   * To give one operation another rule, set it after the spread:
+   * `access: { ...perms.crud('teams'), create: ({ req }) => Boolean(req.user) }`.
+   *
+   * `admin` and `unlock`, which Payload reads on auth collections only, are not set.
    */
-  crud(slug: TSlug): Partial<Record<'readVersions' | CrudAction, Access>> {
+  crud(slug: TSlug): Record<'readVersions' | CrudAction, Access> {
     const collection = this.collections.get(slug)
     if (!collection) {
       throw new Error(`perms.crud: "${slug}" is not declared in definePermissions.`)
     }
-    const access: Partial<Record<'readVersions' | CrudAction, Access>> = {}
-    for (const action of CRUD_ACTIONS) {
-      if (collection.actions.includes(action)) {
-        access[action] = this.can(`${slug}:${action}` as TCapability)
-      }
+    const declared = (action: CrudAction) => collection.actions.includes(action)
+    const access = (action: CrudAction): Access =>
+      declared(action) ? this.can(`${slug}:${action}` as TCapability) : this.superUserOnly
+    return {
+      create: access('create'),
+      delete: access('delete'),
+      read: access('read'),
+      // Versions hold the same data as the documents, so they are exactly as readable.
+      readVersions: declared('read')
+        ? this.canReadVersions(`${slug}:read` as TCapability)
+        : this.superUserOnly,
+      update: access('update'),
     }
-    if (access.read) {
-      access.readVersions = this.canReadVersions(`${slug}:read` as TCapability)
-    }
-    return access
   }
+
+  /**
+   * Access for an operation that no capability stands for. A grant can only contain
+   * capabilities, so no role and no scoped grant opens it, the wildcard in a scope
+   * included. A super user passes because a super user passes every check, whatever is
+   * declared.
+   */
+  private readonly superUserOnly: Access = async ({ req }) => (await this.effective(req)).superUser
 
   /**
    * For `access.admin`, which must return a boolean. Passes for a global holder, and
