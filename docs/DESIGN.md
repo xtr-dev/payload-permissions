@@ -201,6 +201,8 @@ Which collection applies: the `collection` option when given, otherwise the coll
 | update | incoming `data`, except for a bulk update on Payload 3.50.0 (see "Supported Payload versions") | The table above, and if `data` sets a scope field, every value it adds must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope where they do not hold the capability. The access function does not have the stored document, so it cannot tell an added value from a repeated one. For each value where the user does not hold the capability it adds `{ <field>: { in: [<id>] } }` to the `Where`: the write then reaches only documents that carry the value already. A save that repeats the document's scopes passes (the admin panel sends the whole document), a move finds no document and is refused, and a bulk update writes the documents that are in the named scope and skips the rest. |
 | create | incoming `data` | Payload treats a `Where` from create access as "allowed", so the check never returns one. A scoped holder is allowed when the data names at least one scope and holds the capability in every scope it names. Data that names no scope is passed on to the second check (see "The second check, in hooks"), when the user holds the capability in at least one scope. |
 
+An update whose data names more than 20 scopes where the user does not hold the capability is refused outright. Each such scope is a condition of the `Where`, and on the SQL adapters a join for a field with many values: SQLite stops at 64 joins, and Postgres took seconds for 2,000. No document a user works on is in that many scopes where they hold nothing.
+
 `perms.crud(slug)` wires the right form to each operation, and `readVersions` gets the versions form of `<slug>:read`. `perms.canReadVersions(cap)` is the versions form by itself. `perms.can(cap)` uses the create form when `cap` is the declared `<slug>:create`, and `perms.canCreate(cap)` forces it for other capabilities.
 
 ### Undeclared actions are closed
@@ -226,7 +228,7 @@ Which collection applies: the `collection` option when given, otherwise the coll
 
 As a second check on create and update, the plugin adds `beforeValidate` hooks to every declared collection with scope fields. They run only when access control is not overridden, and do two things:
 
-- On create, they refuse a non-global holder unless at least one scope on the document is one where they hold `<slug>:create`.
+- On create, they refuse a non-global holder unless the document is in at least one scope and they hold `<slug>:create` in every scope it is in. This is the rule of the access function, applied to the document as it will be stored.
 - On update, they refuse a value that adds a scope where the user does not hold `<slug>:update` (in that scope or globally).
 
 **Create access without a scope in the data.** Payload asks create access in three situations where the data names no scope although the document will be in one:
@@ -237,7 +239,9 @@ As a second check on create and update, the plugin adds `beforeValidate` hooks t
 | `POST /api/<slug>/<id>/duplicate` | The overrides only, `{}` from the admin panel. The scope comes from the copied document |
 | A create that relies on the `defaultValue` of a scope field | The data without the default. Payload fills it in later |
 
-Refusing these would hide the button from every scoped creator and make a duplicate impossible for them. So for the declared `<slug>:create`, data that names no scope passes the access function when the user holds the capability in at least one scope, and the create check on the document decides. That check runs in the collection's `beforeValidate` hook, after Payload has filled in defaults and the values of a copied document, so it sees the scopes the document will be stored with. A document that ends up in no scope where the user holds the capability is refused with `403` and the `outsideScope` message.
+Refusing these would hide the button from every scoped creator and make a duplicate impossible for them. So for the declared `<slug>:create`, data that names no scope passes the access function when the user holds the capability in at least one scope, and the create check on the document decides. That check runs in the collection's `beforeValidate` hook, after Payload has filled in defaults and the values of a copied document, so it sees the scopes the document will be stored with. A document that ends up in a scope where the user does not hold the capability, or in none, is refused with `403` and the `outsideScope` message.
+
+The check on the stored document was once weaker than the access function: one held scope was enough. A duplicate showed why that is wrong. A user who reads a post through its organisation and holds `posts:create` there could copy a post of a team where they hold nothing, and the copy was in that team. A field default that adds a scope is judged the same way, so a creator needs the capability in the default scope too.
 
 Two details follow from where Payload makes its information available:
 
@@ -303,9 +307,11 @@ Payload's `admin.hidden` receives only the user and must answer synchronously, s
 }
 ```
 
-- It is computed in a field hook on reads of a single document (`findByID`, login, the lookup Payload's JWT strategy does for every request). List reads leave it out, since computing it costs one grants query per user. Payload's API-key strategy finds its user with a list read, so a collection hook computes the field for that one lookup. Setting the field in a collection hook bypasses its read access, so the hook acts only when all of these are true: no user is on the request, the query has `apiKeyIndex` as a key (Payload refuses that field in a client's `where`, and the name of the field as a value does not count), and the request is the strategy's own. On 3.96 that is the incoming request with the collection's key in its `Authorization` header. On 3.50 the strategy runs the lookup as a Local API call of its own. `tests/apiKey.spec.ts` asks for the list with each query a client could try.
+- It is computed in a field hook on reads of a single document (`findByID`, login, the lookup Payload's JWT strategy does for every request). List reads never have it, since computing it costs one grants query per user.
+- Payload's API-key strategy finds its user with a list read, so that user would lack the field. The plugin does not try to recognise that read. An earlier version did, by the shape of the query and the headers of the request, and each of those can be produced by a client: before Payload 3.78 a `where[apiKeyIndex]=x` with an operator Payload does not know is dropped from the query and still looks like the strategy's lookup, which showed every user's field to a visitor on a publicly readable collection. Instead, the plugin's `onInit` replaces each entry of `payload.authStrategies` with a wrapper that calls the strategy and, when it returns a user of a user collection without the field, computes the field for that user. The decision is made from the strategy's result, which only a successful authentication produces, and no read of the collection is involved.
+- The wrapper covers the auth strategies of the host's collections as well. A user object that other code builds has to get the field from `perms.snapshot`, and so does every user when Payload is started with `disableOnInit: true`: the wrapper is not installed then, and `hidden` hides everything from a user who logs in with an API key.
 - Field access lets a user read their own and lets holders of `permissions:manage-grants` read anyone's.
-- `perms.hidden(cap)` reads it. A user object without the field hides the collection. A custom auth strategy that builds the user object itself has to add it, with `perms.snapshot`.
+- `perms.hidden(cap)` reads it. A user object without the field hides the collection.
 
 `hidden` controls navigation only. Every collection still needs its own `access`.
 
@@ -323,8 +329,10 @@ Cost per request:
 
 - A request without a user pays nothing.
 - A request with a user pays for the effective set once, however many checks it makes: one grants query, one query per group type declared with `membersField`, and one roles query if the roles copy has expired.
-- A request that logs in with a cookie, a token or an API key pays this even when it makes no check. Payload loads the user for it, and the `permissions` field hook computes the effective set then. Making the field lazy was considered and left: `admin.hidden` and `userIsSuperUser` read it synchronously, so it has to be there before the first of them runs.
-- A request that checks `permissions:manage-roles` or `permissions:manage-grants`, or that writes a role, a user's roles or capabilities, or a grant, always pays the roles query (see "Writes are decided from the stored roles").
+- A request that logs in with a cookie, a token or an API key pays this even when it makes no check. Payload loads the user for it, and the `permissions` field is computed then. Making the field lazy was considered and left: `admin.hidden` and `userIsSuperUser` read it synchronously, so it has to be there before the first of them runs.
+- Payload hands its auth strategies the request from 3.90 on, and the field is then computed on the request itself. Before 3.90 a strategy loads the user in a request of its own. The field is computed there, and the first check on the real request reads the user's holdings again: two reads per request on those versions. Carrying the first read over to the request was tried and dropped. The only link between the two is the user object, and a user document that was read earlier, in a test or in a host's own code, carries a snapshot too, so a request made with it would have been judged by holdings from before a grant was added or taken away.
+- What a user holds (the user's fields, group memberships, grants, and the answers of `superAdmin`, `groupsOf` and the grant resolvers) is read once per request and user, apart from the read at authentication just described. A request that checks `permissions:manage-roles` or `permissions:manage-grants`, or that writes a role, a user's roles or capabilities, or a grant, resolves those holdings a second time against the stored roles, and pays the roles query for it (see "Writes are decided from the stored roles"). It does not read the holdings again.
+- The grants query returns every grant of the user and their groups, and the effective set is built from all of them on every request. Measured on a laptop: 150 to 185 ms per request for a user with 2,001 grants. Nothing bounds the number of grants a user can hold. A host that shares single documents with many users one grant at a time gets there, and a group or a containing scope is the way out.
 - With `grants: false` and no resolver, the effective set needs no query beyond the roles.
 
 The bound: after a role is changed on one instance, every other instance stops honouring the old capabilities at most `roleCacheTtlMs` later, plus the duration of requests already in flight. `roleCacheTtlMs: 0` reloads roles on every request of a logged-in user, which makes the bound one request. Changes to a user's own roles, direct capabilities, group memberships and grants take effect on that user's next request on every instance, since none of them are cached across requests.
@@ -353,29 +361,32 @@ All guards run in hooks, so they hold for REST, GraphQL and the Local API with `
 
 | Guard | Applies to |
 |---|---|
-| A system role cannot be deleted, and its key cannot change. | Every write. |
+| A system role cannot be deleted, cannot be moved to the trash, and its key cannot change. | Every write. |
+| A role or a grant in the trash gives nothing. Restoring one is judged as creating it: the restorer must hold everything it contains. | Access-controlled writes. |
 | A role declared `protected` keeps the wildcard. | Every write. |
 | A role declared `codeOwned` takes its capabilities from the options when Payload starts, and a write that changes them is refused. | Every write except the plugin's own sync. |
 | A write cannot add a capability the code does not define. | Every write. |
 | A user cannot add to a role a capability they do not hold globally. | Access-controlled writes. |
-| A user cannot give another user (or themselves) a role or direct capability containing something they do not hold globally. | Access-controlled writes. |
+| A role or a direct capability can be added to a user only by a global holder of `permissions:manage-grants`. A writer without it is told only that it is missing (`cannotGrant` with `"permissions:manage-grants"`), whatever the role contains, so that a refusal cannot be used to read a role's capabilities. | Access-controlled writes, and every create that carries a REST or GraphQL request. |
+| Such a writer cannot give another user (or themselves) a role or direct capability containing something they do not hold globally. | The same. |
 | The `roles` and `capabilities` fields on a user are writable, on create and on update, only by global holders of `permissions:manage-grants`, and readable only by them and by the user concerned. | Field access. |
 | A grant can be written only for a scope where the writer holds `permissions:manage-grants` (or globally), and may contain only what the writer holds in that scope or globally. The holder can be a user or a group. The check covers everything the grant contains after the write, so a scoped holder of `permissions:manage-grants` cannot edit a grant that contains more than they hold. | Access-controlled writes. |
 | A document cannot be created in, or moved into, a scope where the writer lacks the create or update capability of its collection. | Access-controlled writes, unless `scopeWriteChecks: false`. |
 | Grants are deleted with their holder or their scope document, and only once that delete has happened. A refused delete leaves them. | Every delete. |
 | A grant's scope must be one `{ relationTo, value }` in a scope collection. A list, a missing id or another collection is refused. Payload's validation accepts a list on such a field and the SQL adapters store its first entry. | Access-controlled writes. |
 | A role is named by its id exactly as stored. An id in another spelling that the database would still resolve (`"01"`, an ObjectId in capitals) is refused, because it cannot be looked up to see what the role contains. | Access-controlled writes. |
-| A capability list sent as one string is checked as a list of one. | Every write. |
-| A create over REST or GraphQL without a logged-in user cannot carry non-empty roles or capabilities, in any user collection but the admin panel's. It gets `403` (`messages.anonymousGrant`). Payload's `first-register` route exists for every auth collection, and creates the first account with access control overridden and the visitor's data. A host endpoint that calls `payload.create({ req, overrideAccess: true })` looks the same and is refused too. The check is a field `beforeValidate` hook, so a role set later by a collection `beforeValidate` or `beforeChange` hook is stored. | Every create that carries such a request. |
+| A capability list sent as one string is checked and stored as a list of one. An entry that is not a string is refused with `400`. | Every write. |
+| A create of a user that carries a REST or GraphQL request is judged by the user of that request, also when access control is overridden: without a user it cannot carry non-empty roles or capabilities (`403`, `messages.anonymousGrant`), and with one the two rules above apply. Payload's `first-register` route exists for every auth collection, and creates the first account with access control overridden and the caller's data. The caller can be a visitor or a user who is logged in to another collection, so the rule cannot be "no user on the request". A host endpoint that calls `payload.create({ req, overrideAccess: true })` looks the same and is judged the same. The check is a field `beforeValidate` hook, so a role set later by a collection `beforeValidate` or `beforeChange` hook is stored. The one exception is the admin panel's collection while it has no users, trashed ones included: its first user may carry roles. | Every create that carries such a request. |
+| A duplicate is judged as a create of everything the copy will contain: the scopes of the copied document, the capabilities of a copied role, the whole of a copied grant, the roles and capabilities of a copied user. | Access-controlled writes. |
 | Nothing a scoped holder can write counts globally: global roles and capabilities are fields on the user document, which a user who holds `permissions:manage-grants` only in a scope cannot write. | By construction. |
 
 Removing is not limited to what the remover holds: a user who may edit a role, a user's fields or a grant may take away a capability they do not hold. Two users who both hold `permissions:manage-grants` can therefore take it away from each other.
 
 The plugin's own sync is the one write that skips the `protected` and `codeOwned` guards, which it exists to carry out. It marks its two writes (creating a missing system role, writing the capabilities of a `codeOwned` role) with a key on `req.context`. Payload creates that context on the server for each request, and nothing in a request's body, query or headers sets it: `tests/guards.spec.ts` sends the key both ways and the guard still refuses. Server code that passes the key in the `context` of a Local API call skips the two guards too, which is within what the guards trust server code with.
 
-The plugin also refuses a configuration it cannot check safely: a `scopedBy` field, a group's `userField` or a group's `membersField` must be a relationship to exactly one collection (the scope collection, the group collection, and one user collection). The checks compare ids, and a field that can hold documents of two collections would let an id of one count as the other. A collection named `permissions` cannot be declared, since the built-in capabilities use that prefix.
+The plugin also refuses a configuration it cannot check safely: a `scopedBy` field, a group's `userField` or a group's `membersField` must be a relationship to exactly one collection (the scope collection, the group collection, and one user collection). The checks compare ids, and a field that can hold documents of two collections would let an id of one count as the other. None of the three can be localized. A localized field has a value per locale, the hooks see the value of the request's locale or an object of all of them with `locale=all`, and the `Where` matches the request's locale: a document would be in different scopes depending on how it is asked for. Checking every locale's value on write would close the write side and leave reads that differ per locale, so the config is refused instead. A collection named `permissions` cannot be declared, since the built-in capabilities use that prefix.
 
-`systemRoles` are created when Payload starts if missing. An existing role is left alone unless it is `codeOwned`. `defaultRole` is given to users created without roles.
+`systemRoles` are created when Payload starts if missing. An existing role is left alone unless it is `codeOwned` or in the trash. A system role cannot be put in the trash through Payload, so one that is there was put there in the database, and the sync takes it out: with the role in the trash, creating it again would fail on its unique key and Payload would not start. `defaultRole` is given to users created without roles.
 
 `firstUserRole` is given to the user created while the admin panel's user collection (`config.admin.user`) is empty:
 
@@ -389,15 +400,51 @@ The plugin also refuses a configuration it cannot check safely: a `scopedBy` fie
 | Local API outside a request, with roles named | Exactly those roles |
 | Any create in another user collection | As for every user: the default role when none is given |
 
-On Payload 3.96 the roles picker of that screen does not load its options, because the admin panel fetches them only for a logged-in user, so in practice a role reaches `first-register` only from a hand-made request. The capabilities picker does work there. The rule does not depend on either.
+On Payload 3.96 the roles picker of that screen does not load its options, because the admin panel fetches them only for a logged-in user, so in practice a role reaches `first-register` only from a hand-made request. The capabilities field is a plain tag input there, without the picker's list, for the same reason. The rule does not depend on either.
 
 The role is added and does not replace what was picked, because the option exists so that a new installation has an administrator, and the create-first-user screen shows the roles field: a first user who picked only "Editor" there would leave no one who can edit roles, with `superAdmin` or the database as the only way back. Server code that names roles is left alone for the reason the guards trust it elsewhere: it is the host's own code saying which roles an account has, and a seed script that happens to create a demo account first must not turn it into an administrator. The same seed without roles on its first user still gets the role, so a seed can create the administrator without looking up a role id.
 
-- Whether the collection is empty is read just before the write, without a lock, as Payload's own `first-register` does. Two first registrations that arrive together can both be stored and both get the role.
-- Users in the trash count when the plugin asks whether the collection is empty: a collection whose users were all trashed is not a new installation, and the next user gets no `firstUserRole`.
+- Whether the collection is empty is read just before the write, without a lock, as Payload's own `first-register` does. Two first registrations that arrive together can both be stored and both get the role. Five sent at once to an empty collection were all stored as administrators in a test. Closing this needs a lock or a unique marker in the database, which Payload's route does not have either.
+- Users in the trash count when the plugin asks whether the collection is empty: a collection whose users were all trashed is not a new installation. The next user gets no `firstUserRole`, and roles or capabilities sent with it are refused. Payload's own `first-register` does not count trashed users, so the route itself opens again. The plugin limits what the account holds, and whether it can be made is Payload's decision.
 - The system roles are written before the host's own `onInit` runs, so a seed can create users.
 
 `superAdmin({ user, payload, req })` is the way back in when the stored data locks everyone out. The plugin calls it once per request and user. It must answer for `user`, and not for `req.user`: when the plugin computes the `permissions` field of another user's document, `req` belongs to whoever is reading. The same holds for `groupsOf` and grant resolvers.
+
+### Operations and guards
+
+A guard that holds for `PATCH /api/<slug>/<id>` says nothing about a duplicate, a bulk update or a restore. The table lists every way Payload offers to create or change a document, and what each of four rules does with it. The rules are the columns:
+
+- **Scope**: a document cannot be put in a scope where the writer lacks the capability.
+- **User**: a user's `roles` and `capabilities` cannot gain what the writer may not give.
+- **Role**: a role cannot gain what the writer does not hold, and the system role rules.
+- **Grant**: a grant is written only where the writer manages grants and holds what it contains.
+
+Each row holds over REST, over GraphQL where Payload has the operation there, and through the Local API with `overrideAccess: false`. `tests/operations.spec.ts` sends every row at every column and compares what is stored before and after. The file named in a cell has the detailed cases.
+
+| Operation | Scope | User | Role | Grant |
+|---|---|---|---|---|
+| Create | Access function and hook. `scopedCreate.spec.ts` | Field hooks. `guards.spec.ts` | Field hook. `guards.spec.ts` | Field hook. `guards.spec.ts` |
+| Create as a draft, autosave, publish, unpublish | The same hooks. Payload skips validation for a draft, and not hooks | The same hooks, when the host turns drafts on for the collection | The same | The same |
+| Update by id | Access function and hook. `unchangedScope.spec.ts` | Field hooks | Field hook and `beforeChange` | Field hook |
+| Bulk update | The hook on every Payload version. The access function too where Payload hands it the data | Field hooks, per document | The same, per document | Field hook, per document |
+| Delete by id, bulk delete | The `Where` of delete access | Field access is not asked. Deleting a user needs the host's delete access | System roles are refused in `beforeDelete`, for every caller | Delete access: `permissions:manage-grants` in the grant's scope |
+| Duplicate | The copy must pass the create rule with all its scopes. `duplicate.spec.ts` | The copied roles and capabilities count as added. Payload turns duplicates off for auth collections unless the host sets `disableDuplicate: false` | The copied capabilities count as added | The whole copy is judged as a new grant |
+| Restore a version | Judged as the update it is. `restore.spec.ts` | The same. `restore.spec.ts` | The same | The same |
+| Move to the trash (`trash: true`) | Payload asks delete access | The host's delete access. A trashed user cannot log in | Refused for a system role, for every caller. `trash.spec.ts` | Needs `permissions:manage-grants` in the scope, as a delete. The grant gives nothing while it is there |
+| Restore from the trash | The update rule, on the stored scopes and those in the data | The update rule | Judged as adding every capability of the role | Judged as writing the whole grant |
+| Delete from the trash | Delete access | Delete access | Refused for a system role | Delete access |
+| `first-register` | Not a document write | Judged by the user of the request, for every user collection. The first user of the admin panel's collection is the exception. `firstRegister.spec.ts` | Not a role write | Not a grant write |
+| Login, refresh, forgot and reset password, unlock, verify | Not a document write | Payload writes only its own fields. `roles` and `capabilities` in the body are not stored | Not a role write | Not a grant write |
+| Login with an API key | Reads only | Reads only. The `permissions` field is put on the user after authentication, and no query on the collection shows it. `apiKey.spec.ts` | Reads only | Reads only |
+| A write with `locale=all` | A scope field cannot be localized, so there is one value. `localized.spec.ts` | The fields are not localized | The fields are not localized | The fields are not localized |
+| Local API with `overrideAccess: true`, outside a request | Trusted | Trusted | The system role rules still apply | Trusted |
+| Local API with `overrideAccess: true`, carrying a REST or GraphQL request | Trusted | A create is judged by the user of the request. An update is trusted | The system role rules still apply | Trusted |
+
+Reads are the fifth rule: a document outside the reader's scopes, another user's `roles`, `capabilities` and `permissions`, a role's `capabilities` and a grant of another scope stay hidden. `tests/operations.spec.ts` asks for each through a list, a single read, `count`, `select`, `sort`, `where` on the hidden field, `depth`, a join field, the versions list, the trash, GraphQL and `findDistinct`.
+
+Writing the table found two gaps, which are closed: a duplicate of a role copied capabilities the writer did not hold, and a duplicate of a user copied its roles where a host allows duplicates of users. Both judged a copied value as one that was there before.
+
+Not in the table, because the plugin has no rule for them: globals, uploads (an upload collection is a collection, and its file is not looked at), jobs, and live preview.
 
 ## Threat model
 
@@ -407,7 +454,9 @@ The role is added and does not replace what was picked, because the option exist
 - A scoped holder reading, updating or deleting outside their scopes, creating a document in a scope they do not hold, or moving a document into one.
 - Reading a gated field directly, through GraphQL, or through population of a related document (`depth`).
 - A user granting what they do not hold, editing a role they hold to add capabilities, or turning a grant in a scope into something that counts globally.
-- A visitor giving themselves roles at sign-up, with an anonymous REST or GraphQL create that carries roles or capabilities, through Payload's `first-register` route or a host endpoint that passes the request on.
+- A visitor, or a user of another collection, giving themselves roles at sign-up, with a REST or GraphQL create that carries roles or capabilities, through Payload's `first-register` route or a host endpoint that passes the request on.
+- A copy that holds more than its maker may create: a duplicate of a document in a scope where they hold nothing, of a role with capabilities they lack, of a grant, or of a user.
+- A way around the delete rules through the trash, and a refusal that names what a role contains to somebody who may not read it.
 - An installation locked out by mistake, by deleting or re-keying a system role or by removing the wildcard from a protected role.
 - A capability that outlives its removal. A capability taken from a role stays usable for checks for at most the documented bound, and cannot be turned into stored data in that time. Writes to roles, to a user's roles and capabilities and to grants are decided from the roles as stored, not from an instance's copy.
 - A misspelled capability. A capability string that does not exist fails to compile.
@@ -420,7 +469,8 @@ The role is added and does not replace what was picked, because the option exist
 - Putting `access` on every collection, global and custom endpoint. A collection with no access function is open to any logged-in user, as in any Payload app. The plugin changes access only on the collections named in `enforce`. Scope and group collections are no exception: a `teams` collection without `access` lets any user delete a team, and with it the grants the team holds.
 - Code that calls the Local API with `overrideAccess: true`, including other plugins' endpoints that do so.
 - `readVersions` on collections whose access is written by hand: use `perms.canReadVersions`. `perms.can` would compare version ids with document ids there.
-- Trashed documents. Putting a user, a group or a scope document in Payload's trash runs no delete hook, so their grants stay until the document is deleted for good.
+- Trashed documents. Putting a user, a group or a scope document in Payload's trash runs no delete hook, so their grants stay until the document is deleted for good. A trashed user cannot log in, so their grants give nothing meanwhile. A trashed scope document still has its documents, and grants in it keep working.
+- Atomic checks. Every guard reads what is stored and then lets Payload write, without a lock. A second request that finishes between the two is not seen: a role can gain a capability between the moment a grant of it was judged and the moment the grant is saved. The window is one request, and a host hook that waits inside a write makes it longer.
 - Emptying a `scopedBy` field. A holder who may update a document may empty the field. The document is then in no scope, and only global holders reach it.
 - Authentication, sessions, API keys and password policy.
 - What `superAdmin` returns. If it trusts a field a user can edit, the user is a super user.

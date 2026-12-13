@@ -3,51 +3,135 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
+import type { Copy } from './helpers/docBlocks.js'
+
+import { blocksOf, missingFrom } from './helpers/docBlocks.js'
+
 /**
- * Every TypeScript code block in the README and in docs/ has a copy in tests/recipes/,
- * which `pnpm typecheck` compiles and other tests run. This test keeps the two from
- * drifting apart: each line of a block must be a line of some file under tests/recipes/.
- *
- * Three kinds of line are not compared, because they cannot be the same in both places:
- * import lines (a block imports the published package, a copy imports `src/`), blank
- * lines, and a comment that names the file a block belongs in.
+ * Every TypeScript code block in the README, CONTRIBUTING.md and docs/ has a copy in
+ * tests/recipes/, which `pnpm typecheck` compiles and other tests run. This test keeps
+ * the two from drifting apart: one file under tests/recipes/ must hold the whole block.
+ * What "the whole block" means is in tests/helpers/docBlocks.ts.
  */
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const pages = ['README.md', 'docs/DESIGN.md', 'docs/guards.md', 'docs/recipes.md', 'docs/reference.md', 'docs/scopes.md']
+const pages = [
+  'README.md',
+  'CONTRIBUTING.md',
+  ...readdirSync(path.join(root, 'docs'))
+    .filter((name) => name.endsWith('.md'))
+    .sort()
+    .map((name) => `docs/${name}`),
+]
 
-/** The trimmed lines of every source file under tests/recipes/, generated types excepted. */
-const copies = new Set(
-  readdirSync(path.join(root, 'tests/recipes'), { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.tsx?$/.test(entry.name) && entry.name !== 'payload-types.ts')
-    .flatMap((entry) => readFileSync(path.join(entry.parentPath, entry.name), 'utf8').split('\n'))
-    .map((line) => line.trim()),
-)
+/** Every source file under tests/recipes/, generated types excepted. */
+const copies: Copy[] = readdirSync(path.join(root, 'tests/recipes'), { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile() && /\.tsx?$/.test(entry.name) && entry.name !== 'payload-types.ts')
+  .map((entry) => ({
+    name: path.relative(root, path.join(entry.parentPath, entry.name)),
+    text: readFileSync(path.join(entry.parentPath, entry.name), 'utf8'),
+  }))
 
-const compared = (line: string): boolean =>
-  line !== '' && !line.startsWith('import ') && !/^\/\/ \S+\.tsx?(?: \(.*\))?$/.test(line)
+const blocks = (page: string, markdown = readFileSync(path.join(root, page), 'utf8')) => blocksOf(page, markdown)
+const withoutCopy = (page: string, markdown?: string): string[] =>
+  blocks(page, markdown).flatMap((block) => missingFrom(block, copies) ?? [])
 
-/** The lines of the `ts` and `tsx` blocks of a page that no file under tests/recipes/ has. */
-const linesWithoutCopy = (page: string): string[] => {
-  const missing: string[] = []
-  let inBlock = false
-  readFileSync(path.join(root, page), 'utf8')
-    .split('\n')
-    .forEach((raw, index) => {
-      const line = raw.trim()
-      if (!inBlock && /^```tsx?$/.test(line)) {
-        inBlock = true
-      } else if (inBlock && line === '```') {
-        inBlock = false
-      } else if (inBlock && compared(line) && !copies.has(line)) {
-        missing.push(`${page}:${index + 1}: ${line}`)
-      }
+describe('the code blocks of the README, CONTRIBUTING.md and docs/', () => {
+  it.each(pages)('%s: every TypeScript block is in one file of tests/recipes/, whole and in order', (page) => {
+    expect(withoutCopy(page)).toEqual([])
+  })
+
+  it('finds the blocks at all', () => {
+    expect(blocks('README.md').length).toBeGreaterThan(10)
+    expect(blocks('docs/guards.md').length).toBeGreaterThan(2)
+  })
+})
+
+/**
+ * The comparison itself, tried on the README with one change at a time. Each change
+ * leaves every line of the block a line of some copy, so a comparison of single lines
+ * would pass all of them.
+ */
+describe('a block that differs from its copy', () => {
+  const readme = readFileSync(path.join(root, 'README.md'), 'utf8')
+  const lines = readme.split('\n')
+  /** The first block of the README with an import and at least six lines of code. */
+  const block = blocks('README.md').find(
+    (candidate) =>
+      candidate.lines.some((line) => /^import .* from '@xtr-dev\/payload-permissions'/.test(line)) &&
+      candidate.lines.filter((line) => line.trim() !== '' && !line.startsWith('import ')).length >= 6,
+  )!
+  /** Index in `lines` of the block's code lines, imports and blank lines left out. */
+  const code = block.lines
+    .map((line, offset) => ({ index: block.line + offset, line }))
+    .filter(({ line }) => line.trim() !== '' && !line.startsWith('import '))
+  const changed = (change: (copy: string[]) => void): string[] => {
+    const copy = [...lines]
+    change(copy)
+    return withoutCopy('README.md', copy.join('\n'))
+  }
+
+  it('is reported when a line is deleted', () => {
+    const failures = changed((copy) => copy.splice(code[2].index, 1))
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toContain(`README.md:${block.line}`)
+  })
+
+  it('is reported when its first or its last line of code is deleted', () => {
+    // What is left is still a run of lines of the copy. Its brackets are not in pairs.
+    expect(changed((copy) => copy.splice(code[0].index, 1))).toHaveLength(1)
+    expect(changed((copy) => copy.splice(code[code.length - 1].index, 1))).toHaveLength(1)
+  })
+
+  it('is reported when a line is moved', () => {
+    const failures = changed((copy) => {
+      const [moved] = copy.splice(code[1].index, 1)
+      copy.splice(code[3].index, 0, moved)
     })
-  return missing
-}
+    expect(failures).toHaveLength(1)
+  })
 
-describe('the code blocks of the README and docs/', () => {
-  it.each(pages)('%s: every line of every TypeScript block is in tests/recipes/', (page) => {
-    expect(linesWithoutCopy(page)).toEqual([])
+  it('is reported when the closing line moves up or is lost, which would hide the blocks after it', () => {
+    const end = block.line + block.lines.length
+    expect(lines[end].trim()).toBe('```')
+    expect(() =>
+      changed((copy) => {
+        const [fence] = copy.splice(end, 1)
+        copy.splice(code[2].index, 0, fence)
+      }),
+    ).toThrow(/the line after a code block must be empty/)
+    expect(() => changed((copy) => copy.splice(end, 1))).toThrow(/a code block opens inside the block/)
+  })
+
+  it('is reported when a line of another block of the same copy takes the place of one', () => {
+    const other = blocks('README.md').find((candidate) => candidate.line !== block.line && candidate.lines.length > 3)!
+    const borrowed = other.lines.find((line) => line.trim() !== '' && !line.startsWith('import ') && !block.lines.includes(line))!
+    expect(changed((copy) => (copy[code[2].index] = borrowed))).toHaveLength(1)
+  })
+
+  it('is reported when an import changes: another name, another module, or a type import made a value import', () => {
+    const index = block.line + block.lines.findIndex((line) => /from '@xtr-dev\/payload-permissions'/.test(line))
+    const original = lines[index]
+    const name = /\{\s*(\w+)/.exec(original)![1]
+    for (const replacement of [
+      original.replace(name, 'somethingElse'),
+      original.replace("'@xtr-dev/payload-permissions'", "'@xtr-dev/payload-permissions/client'"),
+      original.replace("'@xtr-dev/payload-permissions'", "'payload'"),
+    ]) {
+      expect(replacement).not.toBe(original)
+      const failures = changed((copy) => (copy[index] = replacement))
+      expect(failures, replacement).toHaveLength(1)
+      expect(failures[0]).toContain('does not import')
+    }
+  })
+
+  it('is found behind a `typescript` fence and behind tildes as well', () => {
+    for (const fence of ['```typescript', '~~~ts', '~~~tsx', '````ts']) {
+      const closing = fence.replace(/[a-z]+$/, '')
+      const page = ['Text.', '', fence, 'const answer: number = notInAnyCopy()', closing, ''].join('\n')
+      expect(withoutCopy('page.md', page), fence).toHaveLength(1)
+    }
+    // Other languages are not compared.
+    expect(withoutCopy('page.md', ['```sh', 'pnpm test', '```'].join('\n'))).toEqual([])
   })
 })

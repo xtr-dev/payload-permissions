@@ -87,7 +87,7 @@ In this table `ctx` is a `PayloadRequest` or `{ payload, user, req? }`. The help
 | `forget(ctx)` | `void` | Drops the capabilities worked out for this request. Call it after your own hook changed what the request's user holds, when the rest of the request should see the change |
 | `invalidateRoles(payload)` | `void` | Drops this server's copy of the roles. Needed only after writing roles straight to the database |
 
-A user's capabilities are worked out once per request, the first time they are needed, and every later check on the same request (or the same `{ payload, user }` object) reuses the result. For a request that logs in with a cookie, a token or an API key, the first time is when Payload loads the user, because the user's `permissions` field is computed then. The plugin drops it when the request itself writes a role, a user's roles or a grant.
+What a user holds (their roles, capabilities, group memberships and grants, and the answers of `superAdmin`, `groupsOf` and `grantsFor`) is read once per request, the first time it is needed, and every later check on the same request (or the same `{ payload, user }` object) reuses it. For a request that logs in with a cookie, a token or an API key, the first time is when Payload authenticates the user, because the user's `permissions` field is computed then. The plugin reads it again when the request itself writes a role, a user's roles or a grant. On Payload before 3.90 there are two reads per request: Payload authenticates the user in a request of its own there, and the first check of the real request reads again. The cost of the read grows with the number of grants the user and their groups hold: it is one query, and every grant in it is looked at.
 
 Every check returns `false` for a user object without an `id`, or from an auth collection that is not in `userCollections`. A user object without a `collection` property is taken to be from the one user collection when there is one. When there are several, every check returns `false` for it.
 
@@ -115,7 +115,7 @@ The names are those of the `userFields` option.
 |---|---|---|
 | `roles` | relationship to `roles`, many | Roles the user holds everywhere |
 | `capabilities` | text, many values | Capabilities the user holds everywhere, besides those of the roles |
-| `permissions` | JSON, computed, not stored | The user's [snapshot](#the-snapshot-and-the-endpoint). Present when one user document is read (`findByID`, login) and on the user of a request, whether it was authenticated with a cookie, a token or an API key. Left out of lists, where it would cost a query per row. Hidden in the admin panel |
+| `permissions` | JSON, computed, not stored | The user's [snapshot](#the-snapshot-and-the-endpoint). Present when one user document is read (`findByID`, login) and on the user of a request, whatever authenticated it: a cookie, a token, an API key or an auth strategy of your own. The plugin puts it on the request's user after authentication, so it does not depend on how the user was looked up. Never in a list, whatever the query says. Hidden in the admin panel |
 
 All three are readable by the user concerned and by users who hold `permissions:manage-grants` everywhere.
 
@@ -157,7 +157,7 @@ For a user who holds only the Editor role of the README's quick start, the endpo
 {"global":["posts:read","posts:create","posts:update"],"scopes":{},"scopeTypes":{},"superUser":false,"user":{"id":2,"collection":"users"}}
 ```
 
-Without a login it answers `200` with empty lists and `"user": null`. Every answer carries `Cache-Control: private, no-store`.
+Without a login it answers `200` with `{"global":[],"scopes":{},"scopeTypes":{},"superUser":false,"user":null}`: a visitor is not told which scope types exist. Every answer carries `Cache-Control: private, no-store`.
 
 `snapshotHas(snapshot, capability, options?)` checks a snapshot without React. Its options are `scope: { <scope type>: id }`, `document: { collection, id }` and `anyScope`. An id can be a number or a string: `7` and `'7'` name the same document. It returns `false` for anything that is not a snapshot.
 
@@ -184,6 +184,7 @@ Without a login it answers `200` with empty lists and `"user": null`. Every answ
 | `the role "<key>" is named in defaultRole or firstUserRole but is not in systemRoles.` | `defaultRole` or `firstUserRole` names a role that is not declared |
 | `"<slug>" has no field "<name>" at its top level (…).` | A `scopedBy` field or a group's `membersField` that the collection does not have |
 | `the field "<name>" of "<slug>" (…) must be a relationship to "<collection>" alone.` | A `scopedBy` field, a `userField` or a `membersField` that is not a relationship to exactly one collection |
+| `the field "<name>" of "<slug>" (…) cannot be localized.` | A `scopedBy` field, a `userField` or a `membersField` with `localized: true`. With a value per locale, who may read or write a document would depend on the locale of the request |
 | `the collection "<slug>" (…) is not in the config. If another plugin adds it, list permissionsPlugin after that plugin.` | A collection that the plugin has to change does not exist when the plugin runs. That is every user collection and every collection in `enforce`. With a grants collection it is also every scope and group collection and every collection with `documentGrants` or `creatorCapabilities`. A collection with `scopedBy` is checked only when it gets the plugin's hook: it declares `create` or `update`, and `scopeWriteChecks` is not `false` |
 | `"<slug>" is in enforce but has no actions declared in definePermissions.` | `enforce` names a collection the definition does not list |
 

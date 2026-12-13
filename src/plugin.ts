@@ -146,23 +146,6 @@ export interface PermissionsPluginOptions<
   userFields?: { capabilities?: string; effective?: string; roles?: string }
 }
 
-/**
- * Whether a query constrains the field `name`: as a key of the query itself or of a
- * branch of its `and` and `or`. The values of a constraint are not searched, since a
- * client chooses them freely.
- */
-const constrainsField = (where: unknown, name: string): boolean => {
-  if (Array.isArray(where)) {
-    return where.some((branch) => constrainsField(branch, name))
-  }
-  if (!where || typeof where !== 'object') {
-    return false
-  }
-  return Object.entries(where).some(
-    ([key, value]) => key === name || ((key === 'and' || key === 'or') && constrainsField(value, name)),
-  )
-}
-
 /** Marks the plugin's own role sync on `req.context`, which requests cannot set. */
 const SYNC_CONTEXT = 'permissionsSystemRoleSync'
 
@@ -178,6 +161,21 @@ const stringList = (value: unknown): string[] =>
       ? []
       : // Anything else is no capability; as text it is refused as an unknown one.
         [typeof value === 'string' ? value : JSON.stringify(value)]
+
+/**
+ * A capability list as it is stored: always a list, and of strings only. A single
+ * string becomes a list of one, since the SQL adapters would otherwise store nothing
+ * for it. Any other entry (a nested list, an object) is no capability and is named in
+ * the refusal as the client sent it.
+ */
+const capabilityList = (value: unknown, refuse: (entries: string[]) => Error): string[] => {
+  const list: unknown[] = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]
+  const odd = list.filter((entry) => typeof entry !== 'string')
+  if (odd.length > 0) {
+    throw refuse(odd.map((entry) => JSON.stringify(entry)))
+  }
+  return list as string[]
+}
 
 const idList = (value: unknown): string[] =>
   (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value])
@@ -297,6 +295,12 @@ export const permissionsPlugin =
           `permissionsPlugin: the field "${name}" of "${slug}" (${why}) must be a relationship to ${target.map((value) => `"${value}"`).join(' or ')} alone.`,
         )
       }
+      // A localised field holds a value per locale. A document would be in one scope in
+      // one language and in another in the next, and a write with `locale=all` sends
+      // an object keyed by locale where the checks read ids.
+      if (field.localized) {
+        throw new Error(`permissionsPlugin: the field "${name}" of "${slug}" (${why}) cannot be localized.`)
+      }
       return field.relationTo
     }
 
@@ -383,6 +387,10 @@ export const permissionsPlugin =
       }
     }
 
+    /** The refusal for entries of a capability list that are not text. */
+    const notCapabilities = (req: PayloadRequest) => (entries: string[]) =>
+      invalid(messages.unknownCapability({ capabilities: entries, req }))
+
     const holds = (effective: Effective, capability: string, scope?: { collection: string; id: DocumentID }) => {
       if (effective.global.has(WILDCARD) || effective.global.has(capability)) {
         return true
@@ -412,34 +420,6 @@ export const permissionsPlugin =
     }
 
     /**
-     * Refuses roles or capabilities in the data of a create that arrives over REST or
-     * GraphQL without a logged-in user, in a user collection other than the admin
-     * panel's.
-     *
-     * Payload's `first-register` route exists for every auth collection. While such a
-     * collection is empty it creates the account with access control overridden and
-     * the client's data as it came, so the other checks, which trust code that
-     * overrides access, would let an anonymous visitor pick their own roles. In the
-     * admin collection that request creates the first administrator, and is left alone.
-     */
-    const refuseAnonymousGrant = (
-      userCollection: string,
-      operation: string | undefined,
-      req: PayloadRequest,
-      granted: boolean,
-    ): void => {
-      if (
-        granted &&
-        operation === 'create' &&
-        !req.user &&
-        req.payloadAPI !== 'local' &&
-        userCollection !== adminUserCollection
-      ) {
-        throw forbidden(messages.anonymousGrant({ req }))
-      }
-    }
-
-    /**
      * Throws unless the request's user holds every one of these capabilities (in
      * `scope`, or globally). What the user holds is worked out from the roles as the
      * database has them: this decides what gets stored, and a capability that another
@@ -457,6 +437,66 @@ export const permissionsPlugin =
       if (missing.length > 0) {
         throw forbidden(messages.cannotGrant({ capabilities: missing, req }))
       }
+    }
+
+    /** Whether a user collection has no users at all, the ones in its trash included. */
+    const hasNoUsers = async (req: PayloadRequest, userCollection: string): Promise<boolean> => {
+      // Not `count`: without a filter MongoDB answers it with an estimate, which it
+      // refuses to give inside the transaction a create runs in.
+      const { docs } = await req.payload.find({
+        collection: userCollection,
+        depth: 0,
+        limit: 1,
+        overrideAccess: true,
+        pagination: false,
+        req,
+        select: {},
+        // A collection whose users were all trashed is not a new installation.
+        trash: true,
+      })
+      return docs.length === 0
+    }
+
+    /**
+     * Decides whether a write may put roles or capabilities on a user. `capabilities`
+     * returns what the write adds: the capabilities themselves, or those of the roles.
+     *
+     * Code that overrides access is trusted, with one exception: a create that a
+     * request carries. Payload's `first-register` route exists for every auth
+     * collection. While the collection has no users it creates an account from the
+     * body of the request with access control overridden, for a visitor and equally
+     * for somebody who is logged in to another user collection. A host endpoint that
+     * passes the request and its body on looks the same from here. Such a create is
+     * therefore judged like one that does not override access: by what the user of
+     * the request manages and holds. Nothing in it is read from the route or the body,
+     * so no request can be dressed up as a trusted one.
+     *
+     * The first account of the admin panel's collection is let through: that is the
+     * create-first-user screen, and there is nobody yet who could hold anything.
+     */
+    const requireMayGive = async (args: {
+      capabilities: () => Promise<string[]> | string[]
+      operation: string | undefined
+      overrideAccess: boolean | undefined
+      req: PayloadRequest
+      userCollection: string
+    }): Promise<void> => {
+      const { operation, overrideAccess, req, userCollection } = args
+      const carriedCreate = operation === 'create' && req.payloadAPI !== 'local'
+      if (overrideAccess && !carriedCreate) {
+        return
+      }
+      if (overrideAccess && userCollection === adminUserCollection && (await hasNoUsers(req, userCollection))) {
+        return
+      }
+      if (!req.user) {
+        throw forbidden(messages.anonymousGrant({ req }))
+      }
+      // First the right to give anything at all. Its refusal names only that
+      // capability, so that somebody who may not read what a role contains does not
+      // learn it from the refusal of the role.
+      await requireHolds(req, [MANAGE_GRANTS])
+      await requireHolds(req, await args.capabilities())
     }
 
     // -------------------------------------------------------------------------------
@@ -505,22 +545,33 @@ export const permissionsPlugin =
           hasMany: true,
           hooks: {
             beforeValidate: [
-              async ({ operation, originalDoc, overrideAccess, req, value }) => {
-                const next = stringList(value)
-                const previous = stringList(originalDoc?.capabilities)
-                if (value === undefined || operation === 'read') {
+              async ({ data, operation, originalDoc, overrideAccess, req, value }) => {
+                if (operation === 'read') {
                   return value
                 }
-                refuseUnknown(next, previous, req)
+                // On an update this is the stored role. On a create there is a document
+                // only when the create is a duplicate, and then it is the copied role.
+                const existing = stringList(originalDoc?.capabilities)
+                // What the role gave before this write. A new role gave nothing, also
+                // when it is a copy of another. Neither did a role in the trash: taking
+                // it out gives its holders everything it contains again.
+                const restored =
+                  operation === 'update' && Boolean(originalDoc?.deletedAt) && data?.deletedAt === null
+                const before = operation === 'update' && !restored ? existing : []
+                // Payload fills in a value the client did not send from the existing
+                // document, before this hook on some versions and after it on others.
+                const next = value === undefined ? existing : capabilityList(value, notCapabilities(req))
+                refuseUnknown(next, existing, req)
                 // Somebody who may edit roles could otherwise add a capability to a role
                 // they hold themselves, and so hold everything.
                 if (!overrideAccess) {
                   await requireHolds(
                     req,
-                    next.filter((capability) => !previous.includes(capability)),
+                    next.filter((capability) => !before.includes(capability)),
                   )
                 }
-                return value
+                // The list as checked, so that a single string is stored as a list of one.
+                return value === undefined ? value : next
               },
             ],
           },
@@ -569,15 +620,40 @@ export const permissionsPlugin =
         // These guards protect the installation from being locked out, so they apply to
         // every write, also to server code that overrides access.
         beforeChange: [
-          ({ context, data, operation, originalDoc, req }) => {
+          async ({ context, data, operation, originalDoc, req }) => {
             const storedKey = operation === 'update' ? String(originalDoc?.key) : undefined
             if (storedKey !== undefined && systemRoles.has(storedKey)) {
               if (data.key !== undefined && data.key !== storedKey) {
                 throw invalid(messages.systemRoleKey({ key: storedKey, req }))
               }
+              // Where a host has turned trash on for this collection, a document is
+              // moved there by an update that sets `deletedAt`, and no delete hook runs.
+              // A trashed role gives its holders nothing, so this is a delete.
+              if (data.deletedAt) {
+                throw invalid(messages.systemRoleDelete({ key: storedKey, req }))
+              }
             }
             const key = storedKey ?? String(data.key)
             const declared = systemRoles.get(key)
+            if (declared && operation === 'create' && !context[SYNC_CONTEXT]) {
+              // A second role with the key of a system role is refused by the unique
+              // index on `key`. The rules below are for the system role itself, and
+              // would answer with a message about a role this write does not touch.
+              const { docs } = await req.payload.find({
+                collection: rolesSlug,
+                depth: 0,
+                limit: 1,
+                overrideAccess: true,
+                pagination: false,
+                req,
+                select: {},
+                trash: true,
+                where: { key: { equals: key } },
+              })
+              if (docs.length > 0) {
+                return data
+              }
+            }
             if (declared && data.capabilities !== undefined && !context[SYNC_CONTEXT]) {
               const next = stringList(data.capabilities)
               if (declared.protected && !next.includes(WILDCARD)) {
@@ -605,6 +681,8 @@ export const permissionsPlugin =
               disableErrors: true,
               overrideAccess: true,
               req,
+              // A system role that is in the trash is still a system role.
+              trash: true,
             })
             const key = role ? String((role as Record<string, unknown>).key) : undefined
             if (key !== undefined && systemRoles.has(key)) {
@@ -649,16 +727,24 @@ export const permissionsPlugin =
         hooks: {
           beforeValidate: [
             async ({ operation, originalDoc, overrideAccess, req, value }) => {
-              if (value === undefined || operation === 'read') {
+              if (operation === 'read') {
                 return value
               }
-              refuseAnonymousGrant(userCollection, operation, req, idList(value).length > 0)
-              if (overrideAccess) {
-                return value
+              // On a create there is a document only when the create is a duplicate.
+              // The copy starts with the roles of the copied user unless the client
+              // sends others, and a new account held nothing before.
+              const existing = idList(originalDoc?.[fields.roles])
+              const previous = operation === 'update' ? existing : []
+              const added = (value === undefined ? existing : idList(value)).filter((id) => !previous.includes(id))
+              if (added.length > 0) {
+                await requireMayGive({
+                  capabilities: () => capabilitiesOfRoles(req, added),
+                  operation,
+                  overrideAccess,
+                  req,
+                  userCollection,
+                })
               }
-              const previous = idList(originalDoc?.[fields.roles])
-              const added = idList(value).filter((id) => !previous.includes(id))
-              await requireHolds(req, await capabilitiesOfRoles(req, added))
               return value
             },
           ],
@@ -678,20 +764,27 @@ export const permissionsPlugin =
         hooks: {
           beforeValidate: [
             async ({ operation, originalDoc, overrideAccess, req, value }) => {
-              if (value === undefined || operation === 'read') {
+              if (operation === 'read') {
                 return value
               }
-              const next = stringList(value)
-              const previous = stringList(originalDoc?.[fields.capabilities])
-              refuseAnonymousGrant(userCollection, operation, req, next.length > 0)
-              refuseUnknown(next, previous, req)
-              if (!overrideAccess) {
-                await requireHolds(
+              // As for the roles above: on a duplicate the copied user's capabilities
+              // count as added.
+              const existing = stringList(originalDoc?.[fields.capabilities])
+              const previous = operation === 'update' ? existing : []
+              const next = value === undefined ? existing : capabilityList(value, notCapabilities(req))
+              const added = next.filter((capability) => !previous.includes(capability))
+              refuseUnknown(next, existing, req)
+              if (added.length > 0) {
+                await requireMayGive({
+                  capabilities: () => added,
+                  operation,
+                  overrideAccess,
                   req,
-                  next.filter((capability) => !previous.includes(capability)),
-                )
+                  userCollection,
+                })
               }
-              return value
+              // The list as checked, so that a single string is stored as a list of one.
+              return value === undefined ? value : next
             },
           ],
         },
@@ -730,43 +823,6 @@ export const permissionsPlugin =
       fields: [...collection.fields, ...userFields(collection.slug)],
       hooks: {
         ...collection.hooks,
-        afterRead: [
-          ...(collection.hooks?.afterRead ?? []),
-          // Payload finds the user of an API key with a list query, in which the field
-          // hook above leaves the snapshot out. Without it the user of such a request
-          // would fail every synchronous check (`userHas`, `userIsSuperUser`) that the
-          // same user passes after a login.
-          //
-          // Setting the field here bypasses its read access, so the hook must act on
-          // that one lookup and on no list a client can ask for. The lookup is
-          // recognised by all of:
-          // - nobody is authenticated yet;
-          // - the query constrains `apiKeyIndex`. Payload refuses that field in a
-          //   client's query, and the query is read by its keys, so that the name of
-          //   the field as a value (`where[email][not_equals]=apiKeyIndex`) does not
-          //   count;
-          // - the request is the strategy's own. Newer Payload versions pass the
-          //   incoming request on, which carries the key for this collection. Older
-          //   ones (3.50) run the lookup as a Local API call of its own, which no
-          //   client can make.
-          async ({ doc, findMany, query, req }) => {
-            if (
-              findMany &&
-              !req.user &&
-              doc?.id !== undefined &&
-              constrainsField(query, 'apiKeyIndex') &&
-              (req.payloadAPI === 'local' ||
-                req.headers?.get('Authorization')?.startsWith(`${collection.slug} API-Key `))
-            ) {
-              doc[fields.effective] = await perms.snapshot({
-                payload: req.payload,
-                req,
-                user: { ...doc, collection: collection.slug },
-              })
-            }
-            return doc
-          },
-        ],
         afterDelete: [
           ...(collection.hooks?.afterDelete ?? []),
           // A deleted user's roles and capabilities are gone with them, which an audit
@@ -844,20 +900,7 @@ export const permissionsPlugin =
             // user collection, such as one for customers who register themselves, the
             // first account would otherwise receive what is usually the administrator role.
             if (options.firstUserRole && collection.slug === adminUserCollection) {
-              // Not `count`: without a filter MongoDB answers it with an estimate, which
-              // it refuses to give inside the transaction this create runs in.
-              const { docs } = await req.payload.find({
-                collection: collection.slug,
-                depth: 0,
-                limit: 1,
-                overrideAccess: true,
-                pagination: false,
-                req,
-                // Users in the trash count: a collection whose users were all trashed
-                // is not a new installation.
-                trash: true,
-              })
-              if (docs.length === 0) {
+              if (await hasNoUsers(req, collection.slug)) {
                 // The role is added to what the create-first-user screen of the admin
                 // panel sent, and does not depend on it: that screen shows the roles
                 // field, and somebody who picks another role there would otherwise
@@ -993,16 +1036,23 @@ export const permissionsPlugin =
                     ) {
                       throw invalid(messages.invalidScope({ req }))
                     }
-                    // The writer must manage grants in this scope, and can pass on
-                    // only what they hold there (or everywhere) themselves.
+                    // The writer must manage grants in this scope. This is asked first
+                    // and by itself, so that the refusal of somebody who does not
+                    // names that capability and not what the grant's roles contain.
+                    const within = { id, collection: scope.relationTo }
+                    await requireHolds(req, [MANAGE_GRANTS], within)
+                    // A grant in the trash gives nothing. Moving it there takes away,
+                    // which is not limited to what the remover holds, as on delete.
+                    // Taking it out is an update of the whole grant and is judged below.
+                    if (merged.deletedAt) {
+                      return value
+                    }
+                    // The writer can pass on only what they hold there (or everywhere)
+                    // themselves.
                     await requireHolds(
                       req,
-                      [
-                        MANAGE_GRANTS,
-                        ...capabilities,
-                        ...(await capabilitiesOfRoles(req, idList(merged.roles))),
-                      ],
-                      { id, collection: scope.relationTo },
+                      [...capabilities, ...(await capabilitiesOfRoles(req, idList(merged.roles)))],
+                      within,
                     )
                     return value
                   },
@@ -1024,6 +1074,16 @@ export const permissionsPlugin =
               type: 'text',
               admin: capabilityFieldAdmin('Capabilities held within the scope, besides those of the roles.'),
               hasMany: true,
+              hooks: {
+                beforeValidate: [
+                  // What the list may contain is judged by the hook on `scope`, which
+                  // sees the whole grant. This one settles the form it is stored in.
+                  ({ operation, req, value }) =>
+                    value === undefined || operation === 'read'
+                      ? value
+                      : capabilityList(value, notCapabilities(req)),
+                ],
+              },
             },
           ],
           hooks: {
@@ -1191,7 +1251,7 @@ export const permissionsPlugin =
                 async ({ data, operation, req }) => {
                   if (operation === 'create' && checksCreate && !(data && trustedCreates.has(data))) {
                     const effective = await perms.effective(req)
-                    if (!perms.createAllowed(effective, createCapability, slug, data, false)) {
+                    if (!perms.createAllowed(effective, createCapability, slug, data)) {
                       throw forbidden(messages.outsideScope({ capability: createCapability, req }))
                     }
                   }
@@ -1305,7 +1365,9 @@ export const permissionsPlugin =
     if (options.endpoint !== false) {
       endpoints.push({
         handler: async (req) =>
-          Response.json(req.user ? await perms.snapshot(req) : anonymousSnapshot({ ...perms.scopeTypes }), {
+          // A visitor gets an empty answer, without the names of the scope types: they
+          // are of use only for looking up what a user holds in a scope.
+          Response.json(req.user ? await perms.snapshot(req) : anonymousSnapshot(), {
             // The answer differs per user and must never come from a shared cache.
             headers: { 'Cache-Control': 'private, no-store' },
           }),
@@ -1323,6 +1385,11 @@ export const permissionsPlugin =
           depth: 0,
           limit: 1,
           overrideAccess: true,
+          // A system role that somebody moved to the trash, where a host has turned
+          // trash on for this collection, is found and taken out again below. Left
+          // there, it would be missing for everybody who holds it and the create
+          // further down would fail on its key.
+          trash: true,
           where: { key: { equals: role.key } },
         })
         const data = {
@@ -1334,12 +1401,16 @@ export const permissionsPlugin =
         try {
           if (!existing) {
             await payload.create({ collection: rolesSlug, context: { [SYNC_CONTEXT]: true }, data })
-          } else if (role.codeOwned) {
+          } else if (role.codeOwned || existing.deletedAt) {
             await payload.update({
               id: existing.id,
               collection: rolesSlug,
               context: { [SYNC_CONTEXT]: true },
-              data: { capabilities: data.capabilities },
+              data: {
+                ...(role.codeOwned ? { capabilities: data.capabilities } : {}),
+                ...(existing.deletedAt ? { deletedAt: null } : {}),
+              },
+              trash: true,
             })
           }
         } catch (error) {
@@ -1348,6 +1419,7 @@ export const permissionsPlugin =
           const { totalDocs } = await payload.count({
             collection: rolesSlug,
             overrideAccess: true,
+            trash: true,
             where: { key: { equals: role.key } },
           })
           if (totalDocs === 0) {
@@ -1358,11 +1430,54 @@ export const permissionsPlugin =
       perms.invalidateRoles(payload)
     }
 
+    /**
+     * Puts the `permissions` field on the user of every request, whichever way the
+     * request authenticated. The synchronous checks (`userHas`, `userIsSuperUser`,
+     * `hidden`) read it there.
+     *
+     * A login token already has it: Payload reads the token's user by id, and the hook
+     * of the field computes it on such a read. The user of an API key is found with a
+     * list query, where that hook leaves the field out because of its cost per row,
+     * and a strategy of the host builds the user object in its own way.
+     *
+     * The field is added here, to the user a strategy has just returned, and not in a
+     * hook on the user collection. A hook would have to tell Payload's own lookup from
+     * a list that a client asks for, and everything it could go by (the query, the
+     * headers) comes from the client on some supported Payload version. What a
+     * strategy returns is the authenticated user and nothing else.
+     *
+     * Payload builds `authStrategies` before it calls `onInit`. The entries are
+     * replaced, not changed, because a strategy object from the config is shared by
+     * every Payload instance built from it.
+     */
+    const snapshotOnAuthentication = (payload: Payload): void => {
+      payload.authStrategies = (payload.authStrategies ?? []).map((strategy) => ({
+        ...strategy,
+        authenticate: async (args) => {
+          const result = await strategy.authenticate(args)
+          const user = result?.user as null | Record<string, unknown> | undefined
+          if (
+            user &&
+            typeof user.collection === 'string' &&
+            userCollections.includes(user.collection) &&
+            user[fields.effective] === undefined
+          ) {
+            // Newer Payload versions hand the strategy the request. With it, the
+            // checks of the request reuse what is computed here.
+            const { req } = args as { req?: PayloadRequest }
+            user[fields.effective] = await perms.snapshot({ payload: args.payload, req, user })
+          }
+          return result
+        },
+      }))
+    }
+
     return {
       ...incoming,
       collections,
       endpoints,
       onInit: async (payload) => {
+        snapshotOnAuthentication(payload)
         // The roles first: the host's own onInit may create users, who need them.
         await syncSystemRoles(payload)
         await incoming.onInit?.(payload)
