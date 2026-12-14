@@ -1,6 +1,8 @@
 import type {
   Access,
+  CollectionBeforeValidateHook,
   CollectionConfig,
+  CollectionSlug,
   Config,
   Field,
   FieldHook,
@@ -16,6 +18,7 @@ import type { Effective, GrantResolver, Permissions } from './permissions.js'
 
 import { defaultMessages } from './messages.js'
 import { relationID } from './permissions.js'
+import { queryGuard } from './queryGuard.js'
 import { anonymousSnapshot, MANAGE_GRANTS, MANAGE_ROLES, WILDCARD } from './snapshot.js'
 
 type DocumentID = number | string
@@ -311,6 +314,20 @@ export const permissionsPlugin =
     }
     const memberCollections: Record<string, string> = {}
     for (const [groupCollection, group] of perms.groups) {
+      // Membership decides what a user holds, so the field that stores it gets the
+      // checks above and a guard on every write. Both find the field by its name at
+      // the top level of the document. A path into a group or an array would get
+      // neither, and would still be read when the grants of a user are worked out.
+      for (const [option, name] of [
+        ['membersField', group.membersField],
+        ['userField', group.userField],
+      ] as const) {
+        if (name?.includes('.')) {
+          throw new Error(
+            `permissionsPlugin: the ${option} "${name}" of the group "${groupCollection}" must be a field at the top level of the document, not a path into another field.`,
+          )
+        }
+      }
       if (group.membersField) {
         const pointsAt = relationshipTo(
           groupCollection,
@@ -439,6 +456,52 @@ export const permissionsPlugin =
       }
     }
 
+    /**
+     * What a write does to the place of a document in the trash, on a collection where
+     * the host has turned trash on. Payload moves a document there by an update that
+     * sets `deletedAt` and takes it out by one that sets `null`, and no delete hook
+     * runs for either.
+     *
+     * The answer goes by the stored value and the one sent, never by whether the sent
+     * value is truthy: Payload's own validation lets `0`, `""` and `false` through, and
+     * the databases store them as a date, as nothing or as a value they cannot read
+     * back. So anything that is not a date or `null` is refused here, before a hook
+     * can judge the write as something it is not.
+     */
+    const trashChange = (
+      data: Record<string, unknown> | undefined,
+      originalDoc: Record<string, unknown> | undefined,
+      req: PayloadRequest,
+    ): 'none' | 'restore' | 'trash' => {
+      const value = data?.deletedAt
+      if (value === undefined) {
+        return 'none'
+      }
+      const stored = Boolean(originalDoc?.deletedAt)
+      if (value === null) {
+        return stored ? 'restore' : 'none'
+      }
+      const time =
+        value instanceof Date
+          ? value.getTime()
+          : typeof value === 'string' && value.trim()
+            ? Date.parse(value)
+            : Number.NaN
+      if (Number.isNaN(time)) {
+        throw invalid(messages.invalidDeletedAt({ req }))
+      }
+      return stored ? 'none' : 'trash'
+    }
+
+    /**
+     * Refuses a `deletedAt` that is not a date or `null`. A collection hook, so that
+     * it applies to every write and every writer and runs before anything is stored.
+     */
+    const validDeletedAt: CollectionBeforeValidateHook = ({ data, originalDoc, req }) => {
+      trashChange(data, originalDoc, req)
+      return data
+    }
+
     /** Whether a user collection has no users at all, the ones in its trash included. */
     const hasNoUsers = async (req: PayloadRequest, userCollection: string): Promise<boolean> => {
       // Not `count`: without a filter MongoDB answers it with an estimate, which it
@@ -458,8 +521,8 @@ export const permissionsPlugin =
     }
 
     /**
-     * Decides whether a write may put roles or capabilities on a user. `capabilities`
-     * returns what the write adds: the capabilities themselves, or those of the roles.
+     * Whether a write to a user is the host's own code, which may put any roles,
+     * capabilities and groups on the user.
      *
      * Code that overrides access is trusted, with one exception: a create that a
      * request carries. Payload's `first-register` route exists for every auth
@@ -474,21 +537,25 @@ export const permissionsPlugin =
      * The first account of the admin panel's collection is let through: that is the
      * create-first-user screen, and there is nobody yet who could hold anything.
      */
-    const requireMayGive = async (args: {
-      capabilities: () => Promise<string[]> | string[]
+    const trustedWrite = async (args: {
       operation: string | undefined
       overrideAccess: boolean | undefined
       req: PayloadRequest
       userCollection: string
-    }): Promise<void> => {
+    }): Promise<boolean> => {
       const { operation, overrideAccess, req, userCollection } = args
+      if (!overrideAccess) {
+        return false
+      }
       const carriedCreate = operation === 'create' && req.payloadAPI !== 'local'
-      if (overrideAccess && !carriedCreate) {
-        return
-      }
-      if (overrideAccess && userCollection === adminUserCollection && (await hasNoUsers(req, userCollection))) {
-        return
-      }
+      return !carriedCreate || (userCollection === adminUserCollection && (await hasNoUsers(req, userCollection)))
+    }
+
+    /** Throws unless the request's user may give these capabilities to a user everywhere. */
+    const requireGivesEverywhere = async (
+      req: PayloadRequest,
+      capabilities: () => Promise<string[]> | string[],
+    ): Promise<void> => {
       if (!req.user) {
         throw forbidden(messages.anonymousGrant({ req }))
       }
@@ -496,8 +563,160 @@ export const permissionsPlugin =
       // capability, so that somebody who may not read what a role contains does not
       // learn it from the refusal of the role.
       await requireHolds(req, [MANAGE_GRANTS])
-      await requireHolds(req, await args.capabilities())
+      await requireHolds(req, await capabilities())
     }
+
+    /**
+     * Throws unless the request's user may hand out everything these groups hold. A
+     * member of a group holds each grant of the group, so putting somebody in a group
+     * is giving them those grants, and is judged like creating them: the writer must
+     * manage grants in the scope of each and hold what it contains there.
+     *
+     * A group that holds nothing asks nothing here. Who may put people in it at all is
+     * for the access rules of the host: a grant made to the group later reaches
+     * everybody who is in it by then.
+     */
+    const requireHoldsOfGroups = async (
+      req: PayloadRequest,
+      groupCollection: string,
+      groupIDs: string[],
+    ): Promise<void> => {
+      if (!grantsSlug || groupIDs.length === 0) {
+        return
+      }
+      const { docs } = await req.payload.find({
+        collection: grantsSlug,
+        depth: 0,
+        overrideAccess: true,
+        pagination: false,
+        req,
+        where: {
+          and: [{ 'holder.relationTo': { equals: groupCollection } }, { 'holder.value': { in: groupIDs } }],
+        },
+      })
+      const catalogue = docs.length > 0 ? await perms.storedRoles(req) : undefined
+      for (const doc of docs as unknown as Array<Record<string, unknown>>) {
+        const scope = doc.scope as { relationTo?: unknown; value?: unknown } | null | undefined
+        const id = relationID(scope?.value)
+        // A grant without a scope gives nothing, see where grants are gathered.
+        if (typeof scope?.relationTo !== 'string' || id === undefined) {
+          continue
+        }
+        const within = { id, collection: scope.relationTo }
+        await requireHolds(req, [MANAGE_GRANTS], within)
+        await requireHolds(
+          req,
+          [
+            ...stringList(doc.capabilities),
+            // A role that no longer exists gives nothing.
+            ...idList(doc.roles).flatMap((role) => catalogue?.byId.get(role)?.capabilities ?? []),
+          ],
+          within,
+        )
+      }
+    }
+
+    /**
+     * A field of a user document through which the user comes to hold something: the
+     * roles, the capabilities, and each field that stores membership of a group.
+     * `judge` throws unless the request's user may give what `added` stands for.
+     */
+    type HoldingField = { judge: (req: PayloadRequest, added: string[]) => Promise<void>; name: string }
+
+    /**
+     * The creates of users whose holding fields have been judged, by the data object
+     * that Payload hands to every hook of one create, with the values that were judged.
+     *
+     * A field hook is told whether access control is overridden, but does not always
+     * see the value that will be stored: on a duplicate, Payload versions before 3.78
+     * put the copied user's value in place of an empty one after the field's hooks
+     * have run. The collection hook sees the stored values but is not told about
+     * access control. So the field hooks leave a note here and the collection hook
+     * (`judgeStoredHoldings`) judges whatever is in the data beyond it.
+     */
+    const judgedCreates = new WeakMap<object, { seen: Map<string, string[]>; trusted: boolean }>()
+
+    /**
+     * The judgements of the holding fields of one write, one after the other.
+     *
+     * Payload runs the hooks of the fields of a document side by side. When one of
+     * them refuses, Payload ends the transaction while the others are still reading
+     * in it, and MongoDB answers a later request on that connection with an error.
+     * Each judgement therefore waits for the one before it, and does not start when
+     * that one has refused: the refusal is passed on instead.
+     *
+     * The key is the stored document on an update, which is one object per document
+     * also in a bulk update, and the data on a create.
+     */
+    const turns = new WeakMap<object, Promise<void>>()
+
+    const judgeHolding = (args: {
+      data: Record<string, unknown> | undefined
+      holding: HoldingField
+      next: string[]
+      operation: string | undefined
+      originalDoc: Record<string, unknown> | undefined
+      overrideAccess: boolean | undefined
+      previous: string[]
+      req: PayloadRequest
+      userCollection: string
+    }): Promise<void> => {
+      const { data, holding, next, operation, req } = args
+      const judge = async (): Promise<void> => {
+        // A user in the trash holds nothing. Taking them out gives them everything on
+        // their document again, so all of it counts as given by this write.
+        const restored = operation === 'update' && trashChange(data, args.originalDoc, req) === 'restore'
+        const previous = operation === 'update' && !restored ? args.previous : []
+        const added = next.filter((entry) => !previous.includes(entry))
+        if (added.length === 0 && operation !== 'create') {
+          return
+        }
+        const trusted = await trustedWrite(args)
+        if (!trusted && added.length > 0) {
+          await holding.judge(req, added)
+        }
+        if (operation === 'create' && data) {
+          const note = judgedCreates.get(data) ?? { seen: new Map<string, string[]>(), trusted }
+          note.seen.set(holding.name, next)
+          judgedCreates.set(data, note)
+        }
+      }
+      const key = operation === 'update' ? args.originalDoc : data
+      if (!key) {
+        return judge()
+      }
+      const turn = (turns.get(key) ?? Promise.resolve()).then(judge)
+      turns.set(key, turn)
+      return turn
+    }
+
+    /**
+     * The collection hook that judges a new user as it will be stored, beyond what
+     * the field hooks have judged (see `judgedCreates`). It is put before the
+     * collection's own hooks, one of which may return a new data object that the
+     * note is not on. A create without a note is judged as one under access control.
+     */
+    const judgeStoredHoldings =
+      (holdings: HoldingField[]): CollectionBeforeValidateHook =>
+      async ({ data, operation, req }) => {
+        if (operation !== 'create' || !data) {
+          return data
+        }
+        const note = judgedCreates.get(data)
+        if (note?.trusted) {
+          return data
+        }
+        for (const holding of holdings) {
+          const stored = data[holding.name]
+          const final = holding.name === fields.capabilities ? stringList(stored) : idList(stored)
+          const seen = note?.seen.get(holding.name) ?? []
+          const unjudged = final.filter((entry) => !seen.includes(entry))
+          if (unjudged.length > 0) {
+            await holding.judge(req, unjudged)
+          }
+        }
+        return data
+      }
 
     // -------------------------------------------------------------------------------
     // Roles collection
@@ -555,8 +774,7 @@ export const permissionsPlugin =
                 // What the role gave before this write. A new role gave nothing, also
                 // when it is a copy of another. Neither did a role in the trash: taking
                 // it out gives its holders everything it contains again.
-                const restored =
-                  operation === 'update' && Boolean(originalDoc?.deletedAt) && data?.deletedAt === null
+                const restored = operation === 'update' && trashChange(data, originalDoc, req) === 'restore'
                 const before = operation === 'update' && !restored ? existing : []
                 // Payload fills in a value the client did not send from the existing
                 // document, before this hook on some versions and after it on others.
@@ -617,6 +835,7 @@ export const permissionsPlugin =
             })
           },
         ],
+        beforeValidate: [validDeletedAt],
         // These guards protect the installation from being locked out, so they apply to
         // every write, also to server code that overrides access.
         beforeChange: [
@@ -629,7 +848,7 @@ export const permissionsPlugin =
               // Where a host has turned trash on for this collection, a document is
               // moved there by an update that sets `deletedAt`, and no delete hook runs.
               // A trashed role gives its holders nothing, so this is a delete.
-              if (data.deletedAt) {
+              if (trashChange(data, originalDoc, req) === 'trash') {
                 throw invalid(messages.systemRoleDelete({ key: storedKey, req }))
               }
             }
@@ -713,6 +932,29 @@ export const permissionsPlugin =
         return perms.has(req, manageGrants)
       }
 
+    const rolesHolding: HoldingField = {
+      name: fields.roles,
+      judge: (req, added) => requireGivesEverywhere(req, () => capabilitiesOfRoles(req, added)),
+    }
+    const capabilitiesHolding: HoldingField = {
+      name: fields.capabilities,
+      judge: (req, added) => requireGivesEverywhere(req, () => added),
+    }
+    /** The fields of a user collection that store membership of a group, with their group. */
+    const membershipFields = (collection: CollectionConfig): Array<{ group: string } & HoldingField> =>
+      [...perms.groups].flatMap(([groupCollection, group]) =>
+        group.userField && findField(collection.fields, group.userField)
+          ? [
+              {
+                name: group.userField,
+                group: groupCollection,
+                judge: (req: PayloadRequest, added: string[]) =>
+                  requireHoldsOfGroups(req, groupCollection, added),
+              },
+            ]
+          : [],
+      )
+
     const userFields = (userCollection: string): Field[] => [
       {
         name: fields.roles,
@@ -726,7 +968,7 @@ export const permissionsPlugin =
         hasMany: true,
         hooks: {
           beforeValidate: [
-            async ({ operation, originalDoc, overrideAccess, req, value }) => {
+            async ({ data, operation, originalDoc, overrideAccess, req, value }) => {
               if (operation === 'read') {
                 return value
               }
@@ -734,17 +976,17 @@ export const permissionsPlugin =
               // The copy starts with the roles of the copied user unless the client
               // sends others, and a new account held nothing before.
               const existing = idList(originalDoc?.[fields.roles])
-              const previous = operation === 'update' ? existing : []
-              const added = (value === undefined ? existing : idList(value)).filter((id) => !previous.includes(id))
-              if (added.length > 0) {
-                await requireMayGive({
-                  capabilities: () => capabilitiesOfRoles(req, added),
-                  operation,
-                  overrideAccess,
-                  req,
-                  userCollection,
-                })
-              }
+              await judgeHolding({
+                data,
+                holding: rolesHolding,
+                next: value === undefined ? existing : idList(value),
+                operation,
+                originalDoc,
+                overrideAccess,
+                previous: existing,
+                req,
+                userCollection,
+              })
               return value
             },
           ],
@@ -763,26 +1005,26 @@ export const permissionsPlugin =
         hasMany: true,
         hooks: {
           beforeValidate: [
-            async ({ operation, originalDoc, overrideAccess, req, value }) => {
+            async ({ data, operation, originalDoc, overrideAccess, req, value }) => {
               if (operation === 'read') {
                 return value
               }
               // As for the roles above: on a duplicate the copied user's capabilities
               // count as added.
               const existing = stringList(originalDoc?.[fields.capabilities])
-              const previous = operation === 'update' ? existing : []
               const next = value === undefined ? existing : capabilityList(value, notCapabilities(req))
-              const added = next.filter((capability) => !previous.includes(capability))
               refuseUnknown(next, existing, req)
-              if (added.length > 0) {
-                await requireMayGive({
-                  capabilities: () => added,
-                  operation,
-                  overrideAccess,
-                  req,
-                  userCollection,
-                })
-              }
+              await judgeHolding({
+                data,
+                holding: capabilitiesHolding,
+                next,
+                operation,
+                originalDoc,
+                overrideAccess,
+                previous: existing,
+                req,
+                userCollection,
+              })
               // The list as checked, so that a single string is stored as a list of one.
               return value === undefined ? value : next
             },
@@ -797,7 +1039,9 @@ export const permissionsPlugin =
           read: selfOrManager(userCollection),
           update: () => false,
         },
-        admin: { hidden: true },
+        // Out of the list view as well: the field is never computed for a list, so a
+        // column of it would show every user as holding nothing.
+        admin: { disableListColumn: true, disableListFilter: true, hidden: true },
         hooks: {
           afterRead: [
             async ({ findMany, originalDoc, req }) => {
@@ -818,11 +1062,42 @@ export const permissionsPlugin =
       },
     ]
 
-    const withUserFields = (collection: CollectionConfig): CollectionConfig => ({
+    const withUserFields = (collection: CollectionConfig): CollectionConfig => {
+      const memberships = membershipFields(collection)
+      const ownFields = memberships.length > 0 ? cloneFields(collection.fields) : collection.fields
+      for (const holding of memberships) {
+        // Present: `membershipFields` lists only fields that the collection has.
+        const field = findField(ownFields, holding.name) as Field
+        addFieldHook(field, 'beforeValidate', async ({ data, operation, originalDoc, overrideAccess, req, value }) => {
+          if (operation !== 'create' && operation !== 'update') {
+            return value
+          }
+          const existing = idList(originalDoc?.[holding.name])
+          await judgeHolding({
+            data,
+            holding,
+            next: value === undefined ? existing : idList(value),
+            operation,
+            originalDoc,
+            overrideAccess,
+            previous: existing,
+            req,
+            userCollection: collection.slug,
+          })
+          return value
+        })
+      }
+      const holdings: HoldingField[] = [rolesHolding, capabilitiesHolding, ...memberships]
+      return {
       ...collection,
-      fields: [...collection.fields, ...userFields(collection.slug)],
+      fields: [...ownFields, ...userFields(collection.slug)],
       hooks: {
         ...collection.hooks,
+        beforeValidate: [
+          validDeletedAt,
+          judgeStoredHoldings(holdings),
+          ...(collection.hooks?.beforeValidate ?? []),
+        ],
         afterDelete: [
           ...(collection.hooks?.afterDelete ?? []),
           // A deleted user's roles and capabilities are gone with them, which an audit
@@ -922,7 +1197,8 @@ export const permissionsPlugin =
           },
         ],
       },
-    })
+      }
+    }
 
     // -------------------------------------------------------------------------------
     // Grants collection
@@ -1043,8 +1319,28 @@ export const permissionsPlugin =
                     await requireHolds(req, [MANAGE_GRANTS], within)
                     // A grant in the trash gives nothing. Moving it there takes away,
                     // which is not limited to what the remover holds, as on delete.
-                    // Taking it out is an update of the whole grant and is judged below.
-                    if (merged.deletedAt) {
+                    // Taking it out is judged below like creating it, and so is any
+                    // write that changes what a grant in the trash says: it would
+                    // otherwise be rewritten there unseen and taken out by somebody
+                    // who holds what it used to contain.
+                    const change = trashChange(data, originalDoc, req)
+                    const inTrash = change === 'trash' || (change === 'none' && Boolean(originalDoc?.deletedAt))
+                    const holderOf = (grant: Record<string, unknown> | undefined) => {
+                      const holder = grant?.holder as { relationTo?: unknown; value?: unknown } | undefined
+                      return `${String(holder?.relationTo)}/${String(relationID(holder?.value))}`
+                    }
+                    const same = (one: string[], other: string[]) =>
+                      one.length === other.length && one.every((entry) => other.includes(entry))
+                    const rewritten =
+                      operation !== 'update' ||
+                      !originalDoc ||
+                      !same(capabilities, stringList(originalDoc.capabilities)) ||
+                      !same(idList(merged.roles), idList(originalDoc.roles)) ||
+                      holderOf(merged) !== holderOf(originalDoc) ||
+                      relationID((originalDoc.scope as { value?: unknown } | undefined)?.value) === undefined ||
+                      String(relationID((originalDoc.scope as { value?: unknown }).value)) !== String(id) ||
+                      (originalDoc.scope as { relationTo?: unknown }).relationTo !== scope.relationTo
+                    if (inTrash && !rewritten) {
                       return value
                     }
                     // The writer can pass on only what they hold there (or everywhere)
@@ -1087,6 +1383,7 @@ export const permissionsPlugin =
             },
           ],
           hooks: {
+            beforeValidate: [validDeletedAt],
             afterChange: [
               async ({ doc, operation, previousDoc, req }) => {
                 perms.forget(req)
@@ -1138,6 +1435,33 @@ export const permissionsPlugin =
 
     for (const slug of userCollections) {
       replace(slug, 'a user collection', withUserFields)
+    }
+
+    // Membership kept on the group document is the same kind of input as membership
+    // kept on the user: adding somebody to the list gives them what the group holds.
+    for (const [groupCollection, group] of perms.groups) {
+      const name = group.membersField
+      if (!name) {
+        continue
+      }
+      replace(groupCollection, 'a group', (collection) => {
+        const copy: CollectionConfig = { ...collection, fields: cloneFields(collection.fields) }
+        // Present: `relationshipTo` has checked every members field.
+        const field = findField(copy.fields, name) as Field
+        addFieldHook(field, 'beforeValidate', async ({ operation, originalDoc, overrideAccess, req, value }) => {
+          // A new group holds nothing yet, also when it is a copy of another: grants
+          // name their holder by id.
+          if (overrideAccess || operation !== 'update' || value === undefined || originalDoc?.id === undefined) {
+            return value
+          }
+          const before = idList(originalDoc[name])
+          if (idList(value).some((id) => !before.includes(id))) {
+            await requireHoldsOfGroups(req, groupCollection, [String(originalDoc.id)])
+          }
+          return value
+        })
+        return copy
+      })
     }
 
     /**
@@ -1288,6 +1612,19 @@ export const permissionsPlugin =
                       )
                     ) {
                       throw forbidden(messages.outsideScope({ capability: updateCapability, req }))
+                    }
+                  }
+                  // A document in no scope is reached only by those who hold the
+                  // capability everywhere. A scoped holder who empties the last scope
+                  // field takes it away from everybody who works with it, themselves
+                  // included, which an update right in one scope does not cover.
+                  if (before.length > 0 && idList(value).length === 0) {
+                    const stored = { ...originalDoc, ...data, [scopeField.field]: value } as Record<string, unknown>
+                    const inNoScope = declaration.scopeFields.every(
+                      (other) => idList(stored[other.field]).length === 0,
+                    )
+                    if (inNoScope && !holds(await perms.effective(req), updateCapability)) {
+                      throw forbidden(messages.emptiedScope({ capability: updateCapability, req }))
                     }
                   }
                 }
@@ -1472,12 +1809,98 @@ export const permissionsPlugin =
       }))
     }
 
+    /** The collections whose documents this plugin decides access to. */
+    const guardedCollections = new Set<string>([
+      rolesSlug,
+      ...(grantsSlug ? [grantsSlug] : []),
+      ...userCollections,
+      ...perms.collections.keys(),
+    ])
+
+    const guardQueries = queryGuard(guardedCollections)
+
+    /**
+     * Payload keeps a lock per document that somebody has open in the admin panel, in
+     * a collection of its own that every logged-in user may write to. While a lock
+     * that is not theirs exists, nobody can update or delete the document through the
+     * API. Without this check, any user could lock a role, a grant or another user and
+     * so keep an administrator from changing it.
+     *
+     * The admin panel creates its locks with access control overridden, when a user
+     * opens the edit view, and is not affected.
+     */
+    const lockGuard: FieldHook = async ({ operation, overrideAccess, req, value }) => {
+      if (overrideAccess || (operation !== 'create' && operation !== 'update')) {
+        return value
+      }
+      const target = value as { relationTo?: unknown; value?: unknown } | null | undefined
+      const id = relationID(target?.value)
+      if (typeof target?.relationTo !== 'string' || id === undefined || !guardedCollections.has(target.relationTo)) {
+        return value
+      }
+      const slug = target.relationTo
+      const update = req.payload.collections[slug]?.config.access?.update
+      let allowed: unknown = update ? await Promise.resolve(update({ id, req })).catch(() => false) : Boolean(req.user)
+      if (allowed && allowed !== true) {
+        // A constraint: the document must be one of those it matches.
+        const { totalDocs } = await req.payload.count({
+          collection: slug,
+          overrideAccess: true,
+          req,
+          where: { and: [allowed as Where, { id: { equals: id } }] },
+        })
+        allowed = totalDocs > 0
+      }
+      if (!allowed) {
+        throw forbidden(messages.lockWithoutUpdate({ req }))
+      }
+      return value
+    }
+
+    /**
+     * Adds the query guard to every collection, and the lock guard to Payload's
+     * collection of locks. The collections of the config get the query guard when the
+     * plugin runs (see the returned config). This is for the ones that exist only once
+     * Payload has built its config: its own collections (locked documents,
+     * preferences, jobs) are added after the plugins have run, and a query on one of
+     * them can sort or filter through a relationship as well. The config a Payload
+     * instance holds is shared with every other instance built from it, so a hook
+     * that is there already is not added again.
+     */
+    const guardBuiltCollections = (payload: Payload): void => {
+      for (const collection of payload.config.collections) {
+        const hooks = collection.hooks as { beforeOperation?: unknown[] }
+        hooks.beforeOperation ??= []
+        if (!hooks.beforeOperation.includes(guardQueries)) {
+          hooks.beforeOperation.push(guardQueries)
+        }
+        if (collection.slug === 'payload-locked-documents') {
+          const document = collection.fields.find((field) => 'name' in field && field.name === 'document') as
+            | { hooks?: { beforeValidate?: FieldHook[] } }
+            | undefined
+          if (document && !document.hooks?.beforeValidate?.includes(lockGuard)) {
+            document.hooks = {
+              ...document.hooks,
+              beforeValidate: [...(document.hooks?.beforeValidate ?? []), lockGuard],
+            }
+          }
+        }
+      }
+    }
+
     return {
       ...incoming,
-      collections,
+      collections: collections.map((collection) => ({
+        ...collection,
+        hooks: {
+          ...collection.hooks,
+          beforeOperation: [...(collection.hooks?.beforeOperation ?? []), guardQueries],
+        },
+      })),
       endpoints,
       onInit: async (payload) => {
         snapshotOnAuthentication(payload)
+        guardBuiltCollections(payload)
         // The roles first: the host's own onInit may create users, who need them.
         await syncSystemRoles(payload)
         await incoming.onInit?.(payload)

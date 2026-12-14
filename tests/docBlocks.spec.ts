@@ -125,6 +125,35 @@ describe('a block that differs from its copy', () => {
     }
   })
 
+  it('is reported when an import from a file of the project changes its path', () => {
+    const index = lines.findIndex((line) => line.includes("from './collections/Posts'"))
+    expect(index).toBeGreaterThan(0)
+    for (const [from, to] of [
+      ["'./collections/Posts'", "'./collections/Post'"],
+      ["'./collections/Posts'", "'../collections/Posts'"],
+      ["'./collections/Posts'", "'./Posts'"],
+    ]) {
+      const failures = changed((copy) => (copy[index] = copy[index].replace(from, to)))
+      expect(failures, to).toHaveLength(1)
+      expect(failures[0], to).toContain('not a file the pages tell the reader to make')
+    }
+    const deeper = lines.findIndex((line) => line.includes("from '../permissions'"))
+    expect(deeper).toBeGreaterThan(0)
+    expect(changed((copy) => (copy[deeper] = copy[deeper].replace("'../permissions'", "'./permissions'")))).toHaveLength(1)
+    // Without the line that names the file, the path cannot be checked.
+    const page = ['```ts', "import { perms } from './permissions'", '', 'export const access = perms.crud', '```', ''].join('\n')
+    expect(withoutCopy('page.md', page)[0]).toContain('does not say which file it is')
+  })
+
+  it('is found inside a quote, and a line of code that begins with > is left as it is', () => {
+    const quoted = ['> Note.', '>', '> ```ts', '> const answer: number = notInAnyCopy()', '> ```', '>', '> More.'].join('\n')
+    expect(withoutCopy('page.md', quoted)).toHaveLength(1)
+    const nested = ['> > ```ts', '> > const answer: number = notInAnyCopy()', '> > ```', ''].join('\n')
+    expect(withoutCopy('page.md', nested)).toHaveLength(1)
+    const [block] = blocksOf('page.md', ['```tsx', '<Gate', '  cap="posts:read"', '>', '```', ''].join('\n'))
+    expect(block.lines).toEqual(['<Gate', '  cap="posts:read"', '>'])
+  })
+
   it('is found behind a `typescript` fence and behind tildes as well', () => {
     for (const fence of ['```typescript', '~~~ts', '~~~tsx', '````ts']) {
       const closing = fence.replace(/[a-z]+$/, '')

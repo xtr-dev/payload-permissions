@@ -44,7 +44,9 @@ The MongoDB URL needs `replicaSet`: without it Payload's adapter turns transacti
 
 The README is also the page on npmjs.com and on the manual site, so it links to files in this repository with absolute URLs (`https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md`). The pages in `docs/` are for users of the plugin, except `docs/DESIGN.md`, which is for maintainers and reviewers.
 
-Every TypeScript code block in the README, in this file and in `docs/` has a copy in `tests/recipes/` that `pnpm typecheck` compiles. Change a block and its copy together. `tests/docBlocks.spec.ts` fails unless one file under `tests/recipes/` holds the whole block: its lines in the same order with nothing between them, and every name it imports. It compares blocks fenced as `ts`, `tsx` or `typescript`.
+Every TypeScript code block in the README, in this file and in `docs/` has a copy in `tests/recipes/` that `pnpm typecheck` compiles. Change a block and its copy together. `tests/docBlocks.spec.ts` fails unless one file under `tests/recipes/` holds the whole block: its lines in the same order with nothing between them, and every name it imports. It compares blocks fenced as `ts`, `tsx` or `typescript`. A block inside a quote is compared like any other.
+
+A block that imports from a file of the reader's own project, such as `'../permissions'`, starts with a comment that names the file it is written for, such as `// src/collections/Posts.ts`. The test works out where the import leads from there, and fails unless that is one of the files listed as `projectFiles` in `tests/helpers/docBlocks.ts`. Add a file to that list when a page tells the reader to make it.
 
 The comparison allows what a fragment needs:
 

@@ -151,6 +151,15 @@ export const startApp = (
   )
 }
 
+/** The minor version of the installed Payload 3: 50 for 3.50.0. Its package does not export `package.json`, so the file is read. */
+export const payloadMinor: number = Number(
+  (
+    JSON.parse(readFileSync(new URL('../../node_modules/payload/package.json', import.meta.url), 'utf8')) as {
+      version: string
+    }
+  ).version.split('.')[1],
+)
+
 let counter = 0
 
 export interface Actor {

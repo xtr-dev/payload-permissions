@@ -113,6 +113,10 @@ describe('putting a document in a scope where the user holds nothing', () => {
       ['duplicate of a foreign document', () => rest(app, 'POST', `/posts/${foreign.id}/duplicate`, { body: {}, token: editor.token })],
       ['restore of a version', () => rest(app, 'POST', `/posts/versions/${versionInB}`, { token: editor.token })],
       ['restore from the trash', () => rest(app, 'PATCH', `/posts/${trashedForeign.id}?trash=true`, { body: { deletedAt: null }, token: editor.token })],
+      ['empty the scope', () => rest(app, 'PATCH', `/posts/${own.id}`, { body: { team: null }, token: editor.token })],
+      ['empty the scope in bulk', () => rest(app, 'PATCH', `/posts?where[id][equals]=${own.id}`, { body: { team: null }, token: editor.token })],
+      ['GraphQL, empty the scope', () => graphql(app, `mutation { updatePost(id: ${gid(own.id)}, data: { team: null }) { id } }`, editor.token)],
+      ['trash with a value that is not a date', () => rest(app, 'PATCH', `/posts/${own.id}`, { body: { deletedAt: 0, team: teamB.id }, token: editor.token })],
       ['restore from the trash into another scope', () => rest(app, 'PATCH', `/posts/${trashedForeign.id}?trash=true`, { body: { deletedAt: null, team: teamA.id }, token: editor.token })],
       ['GraphQL create', () => graphql(app, `mutation { createPost(data: { title: "g", team: ${gid(teamB.id)} }) { id } }`, editor.token)],
       ['GraphQL update', () => graphql(app, `mutation { updatePost(id: ${gid(own.id)}, data: { team: ${gid(teamB.id)} }) { id } }`, editor.token)],
@@ -189,6 +193,19 @@ describe('putting a document in a scope where the user holds nothing', () => {
 
     // Through a relationship and through a join the post is an id at most.
     const comment = await create('comments', { post: foreign.id, text: 'about a foreign post' })
+    // The order of a list sorted by a field of the post would give that field away.
+    for (const sort of ['post.title', '-post.title', 'post.internalNotes']) {
+      expect(refused(await rest(app, 'GET', `/comments?sort=${sort}`, { token: editor.token })), sort).toBe(true)
+    }
+    await expect(app.payload.find({ collection: 'comments', overrideAccess: false, sort: 'post.title', user: editor.user })).rejects.toThrow()
+    expect(Boolean((await graphql(app, '{ Comments(sort: "post.title") { docs { id } } }', editor.token)).errors?.length)).toBe(true)
+    // And so would a filter on it that matches.
+    for (const query of ['where[post.title][like]=foreign', `where[post.team][equals]=${teamB.id}`]) {
+      const matched = await rest(app, 'GET', `/comments?limit=100&${query}`, { token: editor.token })
+      expect(refused(matched) || (matched.json.docs ?? []).length === 0, query).toBe(true)
+      const counted = await rest(app, 'GET', `/comments/count?${query}`, { token: editor.token })
+      expect(refused(counted) || counted.json.totalDocs === 0, query).toBe(true)
+    }
     const populated = await rest(app, 'GET', `/comments/${comment.id}?depth=2`, { token: editor.token })
     expect(populated.json.post?.title).toBeUndefined()
     const reader = await createActor(app, { capabilities: ['teams:read'] })
@@ -261,6 +278,50 @@ describe('giving a user roles or capabilities without the right to', () => {
     }
   })
 
+  it('does not copy what an administrator holds into a duplicate whose body empties the fields', async () => {
+    // Payload versions before 3.78 put the copied value back in place of an empty one.
+    // Team B holds a grant, so membership of it is something to hold as well.
+    await grant(app, { id: teamB.id, collection: 'teams' }, { id: teamA.id, collection: 'teams' }, { capabilities: ['posts:delete'] })
+    const account = () => ({ email: `op-${++counter}@example.com`, password: 'test-password' })
+    const holders = async () => {
+      const { docs } = await app.payload.find({ collection: 'users', depth: 0, pagination: false })
+      // A copy that Payload makes without the fields gets the default role, like any
+      // new account. What must not be copied is what the administrator holds.
+      return ids((docs as unknown as Doc[]).filter((user) =>
+        (user.roles ?? []).map(String).includes(String(roles.admin)) ||
+        (user.teams ?? []).length > 0 ||
+        (user.capabilities ?? []).length > 0,
+      ))
+    }
+    const before = await holders()
+    const attempts: Array<[string, () => Promise<unknown>]> = [
+      ['an empty roles list', () => rest(app, 'POST', `/users/${owner.id}/duplicate`, { body: { ...account(), roles: [] }, token: low.token })],
+      ['everything null', () => rest(app, 'POST', `/users/${owner.id}/duplicate`, { body: { ...account(), capabilities: null, roles: null, teams: null }, token: low.token })],
+      ['everything empty', () => rest(app, 'POST', `/users/${owner.id}/duplicate`, { body: { ...account(), capabilities: [], roles: [], teams: [] }, token: low.token })],
+      ['GraphQL', () => graphql(app, `mutation { duplicateUser(id: ${gid(owner.id)}, data: { email: "op-${++counter}@example.com", password: "test-password", roles: [] }) { id } }`, low.token)],
+      ['Local API under access control', () => app.payload.duplicate({ id: owner.id, collection: 'users', data: { ...account(), roles: [] } as never, overrideAccess: false, user: low.user }).catch(() => undefined)],
+    ]
+    for (const [label, attempt] of attempts) {
+      await attempt()
+      expect(await holders(), label).toEqual(before)
+    }
+  })
+
+  it('is refused in first-register of a second user collection that is still empty', async () => {
+    const applicants = async () => (await app.payload.count({ collection: 'applicants' })).totalDocs
+    expect(await applicants()).toBe(0)
+    for (const gain of [{ roles: [roles.admin] }, { capabilities: ['*'] }]) {
+      for (const token of [undefined, low.token]) {
+        const response = await rest(app, 'POST', '/applicants/first-register', {
+          body: { email: `op-${++counter}@example.com`, password: 'test-password', ...gain },
+          token,
+        })
+        expect(refused(response), JSON.stringify(gain)).toBe(true)
+        expect(await applicants(), JSON.stringify(gain)).toBe(0)
+      }
+    }
+  })
+
   it('is refused in the request that verifies an email address, which writes nothing but that', async () => {
     const gain = { capabilities: ['*'], roles: [roles.admin] }
     const email = 'applicant@example.com'
@@ -297,9 +358,13 @@ describe('giving a user roles or capabilities without the right to', () => {
     // The reader is logged in: a visitor would be shown nothing for another reason.
     expect(String((await rest(app, 'GET', '/users/me', { token: low.token })).json.user?.id)).toBe(String(low.id))
     hidden((await rest(app, 'GET', `/users/${owner.id}`, { token: low.token })).json, 'by id')
-    for (const query of ['', '&select[roles]=true&select[capabilities]=true&select[permissions]=true', '&sort=roles', '&sort=-capabilities', '&depth=2']) {
+    for (const query of ['', '&select[roles]=true&select[capabilities]=true&select[permissions]=true', '&depth=2']) {
       const list = await rest(app, 'GET', `/users?limit=100${query}`, { token: low.token })
       hidden(of(list.json.docs), `list ${query}`)
+    }
+    // The order of a list sorted by a hidden field tells who holds most.
+    for (const sort of ['roles', '-roles', '-capabilities', 'roles.key']) {
+      expect(refused(await rest(app, 'GET', `/users?limit=100&sort=${sort}`, { token: low.token })), sort).toBe(true)
     }
     // A query on a hidden field must not tell who matches it.
     for (const query of [`where[roles][equals]=${roles.admin}`, 'where[capabilities][equals]=posts:read', `where[roles][in]=${roles.admin}`]) {
@@ -386,13 +451,18 @@ describe('putting more in a role than the writer holds', () => {
       expect(role.capabilities ?? null).toBeNull()
     }
     expect((await rest(app, 'GET', `/roles/${roles.admin}`, { token: low.token })).json.capabilities ?? null).toBeNull()
-    for (const query of ['where[capabilities][equals]=*', 'where[capabilities][in]=posts:delete', 'sort=capabilities']) {
+    for (const query of ['where[capabilities][equals]=*', 'where[capabilities][in]=posts:delete']) {
       const filtered = await rest(app, 'GET', `/roles?limit=100&${query}`, { token: low.token })
       const all = (await app.payload.count({ collection: 'roles' })).totalDocs
       // Refused, or answered as if the constraint were not there: either way the
       // answer does not depend on what the roles contain.
       expect(refused(filtered) || [0, all].includes((filtered.json.docs ?? []).length), query).toBe(true)
     }
+    // A sorted list always depends on the field, so sorting has to be refused.
+    for (const sort of ['capabilities', '-capabilities']) {
+      expect(refused(await rest(app, 'GET', `/roles?limit=100&sort=${sort}`, { token: low.token })), sort).toBe(true)
+    }
+    expect(Boolean((await graphql(app, '{ Roles(sort: "-capabilities") { docs { key } } }', low.token)).errors?.length)).toBe(true)
     const gql = await graphql(app, '{ Roles(limit: 100) { docs { key capabilities } } }', low.token)
     for (const role of gql.data?.Roles?.docs ?? []) {
       expect(role.capabilities ?? null).toBeNull()
@@ -479,5 +549,43 @@ describe('writing a grant outside what the writer manages and holds', () => {
     expect((await rest(app, 'GET', '/permission-grants/count', { token: reader.token })).json.totalDocs).toBe(list.json.docs.length)
     const gql = await graphql(app, '{ PermissionGrants(limit: 100) { docs { id } } }', reader.token)
     expect(ids(gql.data?.PermissionGrants?.docs ?? [])).not.toContain(String(inB.id))
+  })
+})
+
+describe('what stays as it is when a document moves', () => {
+  it('leaves the versions from its time in a scope readable to the readers of that scope', async () => {
+    // A version is a copy of the document as it was, with the scope it was in. Who
+    // could read the document then can read that copy afterwards, and nobody else.
+    const reader = await createActor(app)
+    await grant(app, reader, { id: teamA.id, collection: 'teams' }, { capabilities: ['posts:read'] })
+    const moved = await create('posts', { _status: 'published', team: teamA.id, title: 'while in A' })
+    await app.payload.update({ id: moved.id, collection: 'posts', data: { team: teamB.id, title: 'now in B' } })
+    expect(refused(await rest(app, 'GET', `/posts/${moved.id}`, { token: reader.token }))).toBe(true)
+    const versions = await rest(app, 'GET', `/posts/versions?limit=100&where[parent][equals]=${moved.id}`, { token: reader.token })
+    expect(versions.status).toBe(200)
+    expect((versions.json.docs as Doc[]).map((version) => version.version.title)).toEqual(['while in A'])
+  })
+})
+
+describe('locking a document the user may not update', () => {
+  it('is refused over REST and GraphQL, for a role, a grant and a post of another scope', async () => {
+    const low = await createActor(app)
+    const post = await create('posts', { _status: 'published', team: teamB.id, title: 'locked?' })
+    const held = (await grant(app, owner, { id: teamB.id, collection: 'teams' }, { capabilities: ['posts:read'] })) as Doc
+    const locks = async () => (await app.payload.count({ collection: 'payload-locked-documents' })).totalDocs
+    for (const [relationTo, value] of [['roles', roles.admin], ['permission-grants', held.id], ['posts', post.id]] as const) {
+      const response = await rest(app, 'POST', '/payload-locked-documents', {
+        body: { document: { relationTo, value }, user: { relationTo: 'users', value: low.id } },
+        token: low.token,
+      })
+      expect(response.status, relationTo).toBe(403)
+    }
+    await graphql(
+      app,
+      `mutation { createPayloadLockedDocument(data: { document: { relationTo: roles, value: ${gid(roles.admin)} }, user: { relationTo: users, value: ${gid(low.id)} } }) { id } }`,
+      low.token,
+    )
+    expect(await locks()).toBe(0)
+    expect((await rest(app, 'PATCH', `/roles/${roles.viewer}`, { body: { description: 'still editable' }, token: owner.token })).status).toBe(200)
   })
 })

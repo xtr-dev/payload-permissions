@@ -22,7 +22,26 @@
  *
  * A block may leave lines out with a line that is only `// ...`. The parts before and
  * after it must then each be in the file in a row, in the order of the block.
+ *
+ * An import from a file of the reader's own project, such as `'../permissions'`, has no
+ * counterpart in a copy, which declares the name itself. Its path is checked instead:
+ * seen from the file the block is written for, it must lead to one of the files the
+ * pages tell the reader to make (`projectFiles`). The block names its file in a first
+ * line such as `// src/collections/Posts.ts`.
+ *
+ * A block inside a quote (`> `) or a list is a block like any other.
  */
+
+/**
+ * The files of the reader's project that the pages import from, without extension. A
+ * page that introduces another file adds it here.
+ */
+const projectFiles: readonly string[] = [
+  'src/permissions',
+  'src/collections/Posts',
+  'src/app/(frontend)/reports/Report',
+  'src/app/(frontend)/reports/Toolbar',
+]
 
 export interface Block {
   /** The line number of the opening fence, counted from 1. */
@@ -39,6 +58,8 @@ export interface Copy {
 interface Import {
   from: string
   names: string[]
+  /** The module as the statement writes it. */
+  specifier: string
   typeOnly: boolean
 }
 
@@ -96,6 +117,7 @@ const importsOf = (text: string): Import[] => {
     const defaultName = clause.replace(/\{[^}]*\}/, '').replace(/,/g, '').trim()
     return {
       from: moduleName(from[1]),
+      specifier: from[1],
       names: [
         ...(defaultName ? [`default as ${defaultName}`] : []),
         ...(braces ? braces[1].split(',').map((name) => name.trim()).filter(Boolean) : []),
@@ -105,7 +127,21 @@ const importsOf = (text: string): Import[] => {
   })
 }
 
-const namesFile = (line: string): boolean => /^\/\/ \S+\.tsx?(?: \(.*\))?$/.test(line)
+const fileName = /^\/\/ (\S+\.tsx?)(?: \(.*\))?$/
+const namesFile = (line: string): boolean => fileName.test(line)
+
+/** A relative module, seen from the folder of `file`, as a path from the project root. */
+const projectPath = (file: string, specifier: string): string => {
+  const parts = file.split('/').slice(0, -1)
+  for (const part of specifier.replace(/\.[jt]sx?$/, '').split('/')) {
+    if (part === '..') {
+      parts.pop()
+    } else if (part !== '.') {
+      parts.push(part)
+    }
+  }
+  return parts.join('/')
+}
 
 /** The lines that are compared one to one: trimmed, without blank lines and imports. */
 const body = (lines: string[]): string[] => {
@@ -136,19 +172,30 @@ const body = (lines: string[]): string[] => {
  */
 export const blocksOf = (page: string, markdown: string): Block[] => {
   const blocks: Block[] = []
-  let open: { fence: string; lines: string[]; start: number; typescript: boolean } | undefined
   const all = markdown.split('\n')
-  all.forEach((raw, index) => {
+  // A quote mark in front of a line is Markdown and no part of the code. It is taken
+  // off the lines of a block that opens behind one, and off no other: a line of code
+  // can begin with `>` itself.
+  const unquoted = (raw: string): string => raw.replace(/^\s*(?:>\s?)+/, '')
+  let open: { fence: string; lines: string[]; quoted: boolean; start: number; typescript: boolean } | undefined
+  all.forEach((whole, index) => {
+    const raw = !open || open.quoted ? unquoted(whole) : whole
     const line = raw.trim()
     if (!open) {
       const fence = /^(`{3,}|~{3,})\s*([\w-]*)/.exec(line)
       if (fence) {
-        open = { fence: fence[1], lines: [], start: index + 1, typescript: /^(?:ts|tsx|typescript)$/i.test(fence[2]) }
+        open = {
+          fence: fence[1],
+          lines: [],
+          quoted: raw !== whole,
+          start: index + 1,
+          typescript: /^(?:ts|tsx|typescript)$/i.test(fence[2]),
+        }
       }
     } else if (line.startsWith(open.fence) && line.slice(open.fence.length).trim() === '') {
       if (open.typescript) {
         blocks.push({ line: open.start, lines: open.lines, page })
-        if ((all[index + 1] ?? '').trim() !== '') {
+        if (unquoted(all[index + 1] ?? '').trim() !== '') {
           throw new Error(`${page}:${index + 2}: the line after a code block must be empty`)
         }
       }
@@ -254,6 +301,19 @@ export const missingFrom = (block: Block, copies: Copy[]): string | undefined =>
   const imports = importsOf(block.lines.map((line) => line.trim()).join('\n'))
   if (wanted.length === 0 && imports.length === 0) {
     return undefined
+  }
+  const relative = imports.filter(({ specifier }) => specifier.startsWith('.'))
+  if (relative.length > 0) {
+    const file = block.lines.map((line) => fileName.exec(line.trim())?.[1]).find(Boolean)
+    if (!file) {
+      return `${where}: this block imports from '${relative[0].specifier}' and does not say which file it is, in a first line such as // src/payload.config.ts`
+    }
+    for (const { specifier } of relative) {
+      const target = projectPath(file, specifier)
+      if (!projectFiles.includes(target)) {
+        return `${where}: '${specifier}' in ${file} is ${target}, which is not a file the pages tell the reader to make`
+      }
+    }
   }
   let closest = { name: '', reason: `${where}: no copy has the first line of this block: ${wanted[0]}`, run: 0 }
   for (const copy of copies) {

@@ -1,4 +1,4 @@
-import type { Access, AccessArgs, FieldAccess, Payload, PayloadRequest, Where } from 'payload'
+import type { Access, AccessArgs, CollectionSlug, FieldAccess, Payload, PayloadRequest, Where } from 'payload'
 
 import type { PermissionsSnapshot, SnapshotCheckOptions } from './snapshot.js'
 
@@ -1113,7 +1113,7 @@ export class Permissions<
   }
 
   private scopedAccess(capability: string, slug: string | undefined, versions: boolean): Access {
-    return async ({ data, req }: AccessArgs) => {
+    return async ({ id, data, req }: AccessArgs) => {
       const effective = await this.effective(req, { stored: this.decidesWrites(capability) })
       if (!effective.user) {
         return false
@@ -1134,21 +1134,45 @@ export class Permissions<
       // unchanged scope fields all the time (the admin panel saves the whole
       // document), so the answer cannot simply be "refused".
       //
-      // The stored document is not at hand here, and for a bulk update there are many.
-      // The constraint therefore says it: only documents that already carry each such
-      // scope in the same field match, so the write reaches no document it would move.
       const foreign = data && !versions ? this.namedScopes(effective, capability, slug, data).filter((scope) => !scope.held) : []
       if (foreign.length === 0) {
         return where
       }
-      // Each such scope is one more condition, and on the SQL adapters one more join
-      // for a field with many values. A request could name thousands. No document a
-      // user works on is in that many scopes they hold nothing in, so past the limit
-      // the answer is a plain refusal, which costs no query.
+      // A request could name thousands of such scopes. No document a user works on is
+      // in that many scopes they hold nothing in, so past the limit the answer is a
+      // plain refusal, which costs no query.
       if (foreign.length > MAX_REPEATED_FOREIGN_SCOPES) {
         return false
       }
-      return { and: [where, ...foreign.map(({ id, field }) => ({ [field]: { in: [id] } }))] }
+      // For an update of one document, the stored document says whether it carries
+      // each such scope in the same field already.
+      if (id !== undefined && id !== null) {
+        const stored = await req.payload.findByID({
+          id,
+          collection: slug,
+          depth: 0,
+          disableErrors: true,
+          overrideAccess: true,
+          req,
+          // A document in the trash is updated by the write that takes it out.
+          trash: true,
+        } as Parameters<typeof req.payload.findByID>[0])
+        const carried =
+          stored && foreign.every((scope) => relationIDs(valueAtPath(stored, scope.field)).map(String).includes(String(scope.id)))
+        return carried ? where : false
+      }
+      // A bulk update names no document, and the plugin's own check on the scope
+      // fields then judges each document it reaches against what that document holds.
+      const collection = this.collections.get(slug)
+      if (collection?.scopeWriteChecks && capability === `${slug}:update` && collection.actions.includes('update')) {
+        return where
+      }
+      // Without that check the constraint has to say it: only documents that already
+      // carry each such scope match, so the write reaches no document it would move.
+      // Each scope is one more condition. For a field with many values the SQL adapters
+      // of newer Payload versions ask all conditions of one stored value, so two of
+      // them match no document there and the update is refused: the safe side.
+      return { and: [where, ...foreign.map(({ id: scope, field }) => ({ [field]: { in: [scope] } }))] }
     }
   }
 
