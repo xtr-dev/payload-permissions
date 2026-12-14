@@ -36,6 +36,8 @@ type Doc = { id: ID } & Record<string, any>
 const rounds = Number(process.env.ORACLE_ROUNDS ?? 1)
 /** What stands for the answer of a bulk update that kept failing with a server error. */
 const NO_ANSWER = 'no answer'
+/** What the server logged as errors since the last bulk update was sent. */
+const serverErrors: string[] = []
 const seedNumber = Number(process.env.ORACLE_SEED ?? 20261214)
 
 let app: TestApp
@@ -101,6 +103,31 @@ const pathsOf = (fields: AnyField[], prefix: string[] = [], hops = 0): string[][
   return out
 }
 
+/**
+ * Pairs of paths that end at the same field of a collection: one that goes through
+ * relationships and arrives back in the collection, and the path of the field itself.
+ */
+const pathsBack = (slug: string): Array<[string[], string[]]> => {
+  const own = pathsOf(fieldsOf(slug), [], 2)
+  const pairs: Array<[string[], string[]]> = []
+  const walk = (fields: AnyField[], prefix: string[], hops: number) => {
+    for (const field of fields) {
+      if ((field.type !== 'relationship' && field.type !== 'upload') || typeof field.relationTo !== 'string') {
+        continue
+      }
+      const path = [...prefix, field.name]
+      if (field.relationTo === slug) {
+        pairs.push(...own.map((near): [string[], string[]] => [[...path, ...near], near]))
+      }
+      if (hops < 1) {
+        walk(fieldsOf(field.relationTo), path, hops + 1)
+      }
+    }
+  }
+  walk(fieldsOf(slug), [], 0)
+  return pairs
+}
+
 const OPERATORS = [
   'like', 'like', 'like', 'equals', 'equals', 'not_equals', 'contains', 'in', 'not_in', 'exists',
   'greater_than', 'less_than', 'greater_than_equal', 'not_like', 'all', 'matches',
@@ -111,6 +138,8 @@ type Sample = {
   actor: 'low' | 'reader'
   /** The field of a distinct read. */
   field?: string
+  /** Whether the read asks for drafts, which Payload reads from the versions. */
+  draft?: boolean
   join?: { sort?: string; where?: Record<string, unknown> }
   kind: 'distinct' | 'join' | 'sort' | 'where'
   label: string
@@ -154,7 +183,7 @@ const buildSamples = (): Sample[] => {
   const random = generator(seedNumber)
   const ids = [teamA.id, teamB.id, teamC.id, ...hiddenPosts.map((post) => post.id), ...visiblePosts.map((post) => post.id)]
   // Words from titles and notes of both states, numbers on both sides of the budgets.
-  const words = ['zebra', 'mango', 'yak', 'secret', 'alpha', 'visible', 'a', 'q7x', 'notes', 'on-', 'plan', 'kiwi', 'true', 'en']
+  const words = ['zebra', 'mango', 'yak', 'secret', 'alpha', 'visible', 'a', 'q7x', 'notes', 'on-', 'plan', 'kiwi', 'true', 'en', 'plum', 'first', 'second']
   const value = (operator: string): unknown => {
     if (operator === 'exists') {
       return random.pick([true, false, 'true'])
@@ -272,12 +301,35 @@ const buildSamples = (): Sample[] => {
         }
       }
     }
-    // The query of the join of a team over its posts.
+    // The query of the join of a team over its posts, and of a post over the posts
+    // below it, which is also read with drafts.
     for (const path of pathsOf(fieldsOf('posts'))) {
       const made = condition(path)
       const spelled = spell(path)
       const join = random.chance(0.5) ? { where: wrap(made.where) } : { sort: `${random.chance(0.4) ? '-' : ''}${spelled.text}` }
-      samples.push({ actor: 'reader', join, kind: 'join', label: `teams join ${JSON.stringify(join)}`, segments: spelled.segments, slug: 'teams', versions: false })
+      const slug = random.pick(['teams', 'posts', 'posts'])
+      const draft = slug === 'posts' && random.chance(0.5)
+      samples.push({ actor: 'reader', draft, join, kind: 'join', label: `${slug} join${draft ? ' with drafts' : ''} ${JSON.stringify(join)}`, segments: spelled.segments, slug, versions: false })
+    }
+    // Two conditions that end at the same field: one through a relationship that
+    // leads back to the collection, one on the document itself.
+    for (const slug of collections) {
+      for (const [far, near] of pathsBack(slug)) {
+        // Values that documents have in one of the two states, so that a condition
+        // matches now and then, and one that nothing has.
+        const texts = ['kiwi', 'plum', 'first', 'second', 'zebra summary', 'apple summary']
+        const stored = () => (random.chance(0.75) ? random.pick<unknown>(texts) : random.pick<unknown>(ids))
+        const one = (path: string[], nothing: boolean) => {
+          const operator = random.pick(['equals', 'equals', 'equals', 'like', 'in', 'not_equals', 'exists'] as const)
+          const operand = operator === 'exists' ? true : nothing ? 'zzzz' : operator === 'in' ? [stored(), stored()] : stored()
+          return { [path.join(random.pick(['.', '.', '__']))]: { [operator]: operand } }
+        }
+        for (let variant = 0; variant < 4; variant++) {
+          const pair = [one(far, random.chance(0.6)), one(near, false)]
+          const where = { [random.pick(['or', 'or', 'OR', 'and'])]: random.chance(0.5) ? pair : pair.reverse() }
+          samples.push({ actor: random.pick(['reader', 'reader', 'low'] as const), kind: 'where', label: `${slug} where ${JSON.stringify(where)}`, segments: far, slug, versions: false, where })
+        }
+      }
     }
   }
   return samples
@@ -321,19 +373,26 @@ const ask = async (sample: Sample, index: number): Promise<Outcome> => {
       if (sample.slug === 'comments' || sample.slug === 'digests') {
         // On MongoDB a bulk update now and then answers 500 where the list and the
         // count of the same filter are answered: the server reports
-        // `NoSuchTransaction` for a read inside the transaction of the update. The
-        // request is sent again after a pause. If it keeps failing, the bulk update
-        // has no answer to compare (`NO_ANSWER`), and the test bounds how often that
-        // may happen.
-        let bulk = await rest(app, 'PATCH', `${base}?depth=0&${query}`, { body: { probe: 'refuse' }, token: actor.token })
-        for (let attempt = 0; attempt < 4 && bulk.status >= 500 && count.status < 500; attempt++) {
-          await new Promise((resolve) => setTimeout(resolve, 250))
-          bulk = await rest(app, 'PATCH', `${base}?depth=0&${query}`, { body: { probe: 'refuse' }, token: actor.token })
+        // `NoSuchTransaction` for a read inside the transaction of the update,
+        // which Payload does without the plugin as well. The request is sent
+        // again after a pause. If it keeps failing with that error and no other,
+        // the bulk update has no answer to compare (`NO_ANSWER`), and the test
+        // bounds how often that may happen. Any other server error is an answer
+        // like every other, and is compared.
+        const send = async () => {
+          serverErrors.length = 0
+          const answer = await rest(app, 'PATCH', `${base}?depth=0&${query}`, { body: { probe: 'refuse' }, token: actor.token })
+          const lostTransaction = answer.status >= 500 && serverErrors.length > 0 && serverErrors.every((text) => /NoSuchTransaction|TransientTransactionError/.test(text))
+          return { answer, lostTransaction }
         }
-        outcome.bulk =
-          bulk.status >= 500 && count.status < 500
-            ? NO_ANSWER
-            : [bulk.status, idsOf(bulk.json?.docs), ((bulk.json?.errors ?? []) as Doc[]).map((error) => error.id).sort()]
+        let bulk = await send()
+        for (let attempt = 0; attempt < 4 && bulk.lostTransaction; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 250))
+          bulk = await send()
+        }
+        outcome.bulk = bulk.lostTransaction
+          ? NO_ANSWER
+          : [bulk.answer.status, idsOf(bulk.answer.json?.docs), ((bulk.answer.json?.errors ?? []) as Doc[]).map((error) => error.id).sort()]
       }
     }
     if (index % 3 === 1) {
@@ -390,12 +449,26 @@ const ask = async (sample: Sample, index: number): Promise<Outcome> => {
     }
   }
   if (sample.kind === 'join') {
-    const query = queryString(sample.join, 'joins[posts]', encodeKeys).join('&')
-    const teams = await rest(app, 'GET', `/teams?depth=0&sort=name&${query}`, { token: actor.token })
-    outcome.join = [
-      teams.status,
-      ((teams.json?.docs ?? []) as Doc[]).map((team) => [team.id, idsOf(team.posts?.docs), team.posts?.totalDocs]),
+    const field = sample.slug === 'teams' ? 'posts' : 'children'
+    const query = queryString(sample.join, `joins[${field}]`, encodeKeys).join('&')
+    const drafts = sample.draft ? '&draft=true' : ''
+    // The documents of a join come as ids, or as documents where Payload has read them.
+    const joined = (doc: Doc) => [
+      doc.id,
+      ((doc[field]?.docs ?? []) as Array<Doc | ID>).map((entry) => (typeof entry === 'object' && entry !== null ? entry.id : entry)),
+      doc[field]?.totalDocs,
     ]
+    const list = await rest(app, 'GET', `/${sample.slug}?depth=${index % 2}&limit=100&sort=${sample.slug === 'teams' ? 'name' : 'title'}${drafts}&joins[${field}][count]=true&${query}`, { token: actor.token })
+    outcome.join = [list.status, ((list.json?.docs ?? []) as Doc[]).map(joined)]
+    if (sample.slug === 'posts') {
+      const one = await rest(app, 'GET', `/posts/${visiblePosts[index % visiblePosts.length].id}?depth=0${drafts}&${query}`, { token: actor.token })
+      outcome.one = [one.status, one.status === 200 ? joined(one.json as Doc) : undefined]
+      if (index % 3 === 0) {
+        outcome.local = await app.payload
+          .find({ collection: 'posts', depth: 0, draft: sample.draft, joins: { children: sample.join }, limit: 100, overrideAccess: false, sort: 'title', user: actor.user } as never)
+          .then((result) => (result.docs as Doc[]).map(joined), (error: { status?: number }) => ({ threw: error.status ?? 'error' }))
+      }
+    }
   }
   return outcome
 }
@@ -471,8 +544,21 @@ beforeAll(async () => {
         if (collection.slug === 'posts') {
           return {
             ...collection,
-            fields: [...collection.fields, { name: 'summary', type: 'text', localized: true }, { name: 'data', type: 'json' }],
-            versions: true,
+            fields: [
+              ...collection.fields,
+              { name: 'summary', type: 'text', localized: true },
+              { name: 'data', type: 'json' },
+              // A relationship back to the collection itself, with fields that the SQL
+              // adapters keep in side tables (`labels`, `summary`, `seeAlso`): a filter
+              // through `parent` and one on the document's own field then meet in one
+              // table. `children` is the join over it, and the drafts make Payload
+              // read a join from the versions for `draft=true`.
+              { name: 'parent', type: 'relationship', relationTo: 'posts' },
+              { name: 'labels', type: 'text', hasMany: true },
+              { name: 'seeAlso', type: 'relationship', hasMany: true, relationTo: 'posts' },
+              { name: 'children', type: 'join', collection: 'posts', on: 'parent' },
+            ],
+            versions: { drafts: true },
           }
         }
         if (collection.slug === 'comments') {
@@ -518,6 +604,12 @@ beforeAll(async () => {
     extra: { localization: { defaultLocale: 'en', locales: ['en', 'nl'] } },
   })
   app.payload.collections.posts.config.access.readVersions = app.perms.canReadVersions('posts:read') as never
+  const logError = app.payload.logger.error.bind(app.payload.logger)
+  app.payload.logger.error = ((...args: unknown[]) => {
+    const [first] = args as [{ err?: { codeName?: string; errorLabels?: string[]; message?: string }; msg?: string } | string]
+    serverErrors.push(typeof first === 'string' ? first : `${first?.err?.message ?? first?.msg ?? ''} ${first?.err?.codeName ?? ''} ${(first?.err?.errorLabels ?? []).join(' ')}`)
+    return (logError as (...rest: unknown[]) => void)(...args)
+  }) as never
   // The accounts and documents of the dev app, for the list views at the end of this file.
   await seed(app.payload)
   const create = (collection: string, data: object) => app.payload.create({ collection, data } as never) as Promise<Doc>
@@ -526,18 +618,26 @@ beforeAll(async () => {
   teamC = await create('teams', { name: 'C', budget: 400 })
   const organisation = await create('organisations', { name: 'Example' })
   visiblePosts = [
-    await create('posts', { data: { a: { b: 'one' } }, internalNotes: 'alpha-notes', summary: 'first', team: teamA.id, title: 'alpha visible' }),
-    await create('posts', { internalNotes: 'kiwi-notes', organisation: organisation.id, published: true, summary: 'second', team: teamA.id, title: 'kiwi visible' }),
-    await create('posts', { summary: 'third', team: teamA.id, title: 'mid visible' }),
+    await create('posts', { data: { a: { b: 'one' } }, internalNotes: 'alpha-notes', labels: ['first'], summary: 'first', team: teamA.id, title: 'alpha visible' }),
+    await create('posts', { internalNotes: 'kiwi-notes', labels: ['kiwi', 'plum'], organisation: organisation.id, published: true, summary: 'second', team: teamA.id, title: 'kiwi visible' }),
+    await create('posts', { labels: ['plum'], summary: 'zebra summary', team: teamA.id, title: 'mid visible' }),
   ]
   hiddenPosts = [
-    await create('posts', { data: { a: { b: 'zebra' } }, internalNotes: 'zebra-notes', summary: 'zebra summary', team: teamB.id, title: 'zebra secret' }),
-    await create('posts', { organisation: organisation.id, published: true, team: teamB.id, title: 'mango secret' }),
+    await create('posts', { data: { a: { b: 'zebra' } }, internalNotes: 'zebra-notes', labels: ['kiwi'], summary: 'zebra summary', team: teamB.id, title: 'zebra secret' }),
+    await create('posts', { labels: ['plum'], organisation: organisation.id, published: true, summary: 'second', team: teamB.id, title: 'mango secret' }),
     await create('posts', { internalNotes: 'q7x', team: teamC.id, title: 'q7x-salary-plan' }),
     await create('posts', { team: teamC.id, title: 'beta secret' }),
   ]
   const [alpha, kiwi, mid] = visiblePosts
   const [zebra, mango, salary, beta] = hiddenPosts
+  // Visible posts under hidden parents and the other way round, and a chain of two.
+  const relate = (post: Doc, data: object) => app.payload.update({ id: post.id, collection: 'posts', data, depth: 0 } as never)
+  await relate(alpha, { parent: zebra.id, seeAlso: [kiwi.id, zebra.id] })
+  await relate(mid, { parent: mango.id, seeAlso: [mango.id] })
+  await relate(zebra, { parent: mango.id, seeAlso: [kiwi.id] })
+  await relate(mango, { seeAlso: [mid.id, alpha.id] })
+  await relate(salary, { parent: kiwi.id })
+  await relate(beta, { parent: alpha.id, seeAlso: [alpha.id] })
   const comment = (text: string, data: object) => create('comments', { text, ...data })
   await comment('on-alpha', { post: alpha.id, meta: { note: 'n1', post2: zebra.id }, tags: [alpha.id, zebra.id] })
   await comment('on-zebra', { post: zebra.id, meta: { post2: alpha.id }, refs: [{ label: 'r1', post: alpha.id }, { label: 'r2', post: zebra.id }] })
@@ -555,7 +655,7 @@ beforeAll(async () => {
   low = await createActor(app)
   reader = await createActor(app, { capabilities: ['teams:read'] })
   await grant(app, reader, { id: teamA.id, collection: 'teams' }, { capabilities: ['posts:read'] })
-}, 120_000)
+}, 300_000)
 afterAll(() => app?.stop())
 
 /** Changes everything the two users cannot read, and nothing they can. */
@@ -563,10 +663,11 @@ const changeHiddenData = async (): Promise<void> => {
   const update = (collection: string, id: ID, data: object) => app.payload.update({ id, collection, data } as never)
   const [zebra, mango, salary, beta] = hiddenPosts
   // The titles change places in the alphabet, and the posts change teams.
-  await update('posts', zebra.id, { data: { a: { b: 'apple' } }, internalNotes: 'changed', summary: 'apple summary', team: teamC.id, title: 'apple moved' })
-  await update('posts', mango.id, { organisation: null, published: false, title: 'yak secret' })
-  await update('posts', salary.id, { internalNotes: 'zebra', team: teamB.id, title: 'zebra secret' })
-  await update('posts', beta.id, { title: 'q7x-salary-plan' })
+  const [alpha, kiwi, mid] = visiblePosts
+  await update('posts', zebra.id, { data: { a: { b: 'apple' } }, internalNotes: 'changed', labels: ['plum'], parent: null, seeAlso: [mid.id], summary: 'apple summary', team: teamC.id, title: 'apple moved' })
+  await update('posts', mango.id, { labels: ['kiwi', 'first'], organisation: null, published: false, seeAlso: [kiwi.id], summary: 'first', title: 'yak secret' })
+  await update('posts', salary.id, { internalNotes: 'zebra', parent: alpha.id, team: teamB.id, title: 'zebra secret' })
+  await update('posts', beta.id, { parent: kiwi.id, seeAlso: [], title: 'q7x-salary-plan' })
   await app.payload.create({ collection: 'posts', data: { team: teamB.id, title: 'mango secret' } } as never)
   // Hidden fields of documents the users can read.
   // What another user holds, and what a role contains.
