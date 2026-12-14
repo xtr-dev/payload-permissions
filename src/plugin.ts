@@ -468,6 +468,8 @@ export const permissionsPlugin =
      * back. So anything that is not a date or `null` is refused here, before a hook
      * can judge the write as something it is not.
      */
+    const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
+
     const trashChange = (
       data: Record<string, unknown> | undefined,
       originalDoc: Record<string, unknown> | undefined,
@@ -481,10 +483,12 @@ export const permissionsPlugin =
       if (value === null) {
         return stored ? 'restore' : 'none'
       }
+      // A whole date and time, as Payload sends it. JavaScript reads "0" and "2020"
+      // as dates too, and the databases do not agree on what to store for them.
       const time =
         value instanceof Date
           ? value.getTime()
-          : typeof value === 'string' && value.trim()
+          : typeof value === 'string' && ISO_DATE_TIME.test(value)
             ? Date.parse(value)
             : Number.NaN
       if (Number.isNaN(time)) {
@@ -940,6 +944,39 @@ export const permissionsPlugin =
       name: fields.capabilities,
       judge: (req, added) => requireGivesEverywhere(req, () => added),
     }
+    /**
+     * What a user holds that no field of their own document shows: the grants made
+     * to them, and the groups that list them in a `membersField`. A write to the user
+     * changes none of it, except the write that takes the user out of the trash:
+     * while they are there they cannot log in, so they hold nothing, and the restore
+     * gives all of it back. `previous` and `next` are the same one entry for this
+     * holding, so that only a restore, which empties `previous`, has it judged.
+     */
+    const heldElsewhere = (userCollection: string, id: string): HoldingField => ({
+      name: 'grants and memberships',
+      judge: async (req) => {
+        await requireHoldsOfGroups(req, userCollection, [id])
+        for (const [groupCollection, group] of perms.groups) {
+          if (!group.membersField) {
+            continue
+          }
+          const { docs } = await req.payload.find({
+            collection: groupCollection,
+            depth: 0,
+            overrideAccess: true,
+            pagination: false,
+            req,
+            where: { [group.membersField]: { in: [id] } },
+          })
+          await requireHoldsOfGroups(
+            req,
+            groupCollection,
+            docs.map((doc) => String(doc.id)),
+          )
+        }
+      },
+    })
+
     /** The fields of a user collection that store membership of a group, with their group. */
     const membershipFields = (collection: CollectionConfig): Array<{ group: string } & HoldingField> =>
       [...perms.groups].flatMap(([groupCollection, group]) =>
@@ -987,6 +1024,21 @@ export const permissionsPlugin =
                 req,
                 userCollection,
               })
+              // What the user holds without a field of their own document saying so
+              // comes back with them from the trash, and is judged with the roles.
+              if (operation === 'update' && originalDoc?.id !== undefined) {
+                await judgeHolding({
+                  data,
+                  holding: heldElsewhere(userCollection, String(originalDoc.id)),
+                  next: ['held'],
+                  operation,
+                  originalDoc,
+                  overrideAccess,
+                  previous: ['held'],
+                  req,
+                  userCollection,
+                })
+              }
               return value
             },
           ],
@@ -1437,6 +1489,27 @@ export const permissionsPlugin =
       replace(slug, 'a user collection', withUserFields)
     }
 
+    // The trash of every other collection that the definition names. Payload stores
+    // what it is sent there, and a value that is not a date leaves SQLite with a row
+    // it cannot read back.
+    const namedCollections = new Set([
+      ...perms.collections.keys(),
+      ...perms.groups.keys(),
+      ...Object.values(perms.scopeTypes),
+    ])
+    for (const slug of namedCollections) {
+      if (userCollections.includes(slug) || !collections.some((collection) => collection.slug === slug)) {
+        continue
+      }
+      replace(slug, 'named in the definition', (collection) => ({
+        ...collection,
+        hooks: {
+          ...collection.hooks,
+          beforeValidate: [validDeletedAt, ...(collection.hooks?.beforeValidate ?? [])],
+        },
+      }))
+    }
+
     // Membership kept on the group document is the same kind of input as membership
     // kept on the user: adding somebody to the list gives them what the group holds.
     for (const [groupCollection, group] of perms.groups) {
@@ -1448,14 +1521,18 @@ export const permissionsPlugin =
         const copy: CollectionConfig = { ...collection, fields: cloneFields(collection.fields) }
         // Present: `relationshipTo` has checked every members field.
         const field = findField(copy.fields, name) as Field
-        addFieldHook(field, 'beforeValidate', async ({ operation, originalDoc, overrideAccess, req, value }) => {
+        addFieldHook(field, 'beforeValidate', async ({ data, operation, originalDoc, overrideAccess, req, value }) => {
           // A new group holds nothing yet, also when it is a copy of another: grants
           // name their holder by id.
-          if (overrideAccess || operation !== 'update' || value === undefined || originalDoc?.id === undefined) {
+          if (overrideAccess || operation !== 'update' || originalDoc?.id === undefined) {
             return value
           }
-          const before = idList(originalDoc[name])
-          if (idList(value).some((id) => !before.includes(id))) {
+          // A group in the trash gives its members nothing, so taking it out gives
+          // every member what the group holds, as adding them would.
+          const restored = trashChange(data, originalDoc, req) === 'restore'
+          const before = restored ? [] : idList(originalDoc[name])
+          const after = value === undefined ? idList(originalDoc[name]) : idList(value)
+          if (after.some((id) => !before.includes(id))) {
             await requireHoldsOfGroups(req, groupCollection, [String(originalDoc.id)])
           }
           return value
@@ -1470,7 +1547,7 @@ export const permissionsPlugin =
      * They are looked up before the delete, because on the SQL adapters the database
      * clears the reference when the document goes and they could not be found
      * afterwards. They are deleted after it, because `beforeDelete` also runs for a
-     * delete that access control then refuses (Payload 3.50 runs the hook before it
+     * delete that access control then refuses (Payload 3.67 runs the hook before it
      * applies the constraint that delete access returned), and an attempt must not cost
      * anybody their grants.
      */
@@ -1543,7 +1620,7 @@ export const permissionsPlugin =
       // A collection whose access was written by hand, or with the wrong helper, must
       // not become a way to put a document in a scope the user has no rights in. And
       // Payload does not hand the incoming data to update access on every route: a
-      // bulk update gets none on Payload 3.50, and a version restore gets none on any
+      // bulk update gets none on Payload 3.67, and a version restore gets none on any
       // version, so the access function alone cannot be relied on to see a move.
       // They are `beforeValidate` hooks because that is the stage at which Payload tells
       // a field hook whether access control is overridden.
@@ -1817,7 +1894,7 @@ export const permissionsPlugin =
       ...perms.collections.keys(),
     ])
 
-    const guardQueries = queryGuard(guardedCollections)
+    const guardQueries = queryGuard()
 
     /**
      * Payload keeps a lock per document that somebody has open in the admin panel, in
@@ -1826,19 +1903,39 @@ export const permissionsPlugin =
      * API. Without this check, any user could lock a role, a grant or another user and
      * so keep an administrator from changing it.
      *
-     * The admin panel creates its locks with access control overridden, when a user
-     * opens the edit view, and is not affected.
+     * Payload stores a `document` sent as a list of one as the same lock, and may
+     * read other shapes in ways this check does not know. The value is therefore
+     * accepted in exactly one shape, `{ relationTo, value }`, and refused otherwise.
+     *
+     * The admin panel writes its locks through the database adapter when a user opens
+     * the edit view. No hook runs there, so this check does not see those locks.
      */
     const lockGuard: FieldHook = async ({ operation, overrideAccess, req, value }) => {
       if (overrideAccess || (operation !== 'create' && operation !== 'update')) {
         return value
       }
-      const target = value as { relationTo?: unknown; value?: unknown } | null | undefined
-      const id = relationID(target?.value)
-      if (typeof target?.relationTo !== 'string' || id === undefined || !guardedCollections.has(target.relationTo)) {
+      // An update that leaves the lock on its document, and a lock on a global.
+      if (value === undefined || value === null) {
         return value
       }
-      const slug = target.relationTo
+      // One shape is understood: `{ relationTo, value }` with an id. Payload and the
+      // database adapters read others as well, a list of one for example, and the
+      // check below would be for a document other than the one that gets locked.
+      const target = value as { relationTo?: unknown; value?: unknown }
+      const known =
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        Object.keys(value as object).every((key) => key === 'relationTo' || key === 'value') &&
+        typeof target.relationTo === 'string' &&
+        (typeof target.value === 'string' || typeof target.value === 'number')
+      if (!known) {
+        throw forbidden(messages.lockWithoutUpdate({ req }))
+      }
+      const id = target.value as number | string
+      if (!guardedCollections.has(target.relationTo as string)) {
+        return value
+      }
+      const slug = target.relationTo as string
       const update = req.payload.collections[slug]?.config.access?.update
       let allowed: unknown = update ? await Promise.resolve(update({ id, req })).catch(() => false) : Boolean(req.user)
       if (allowed && allowed !== true) {

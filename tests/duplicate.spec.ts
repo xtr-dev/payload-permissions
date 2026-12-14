@@ -50,7 +50,7 @@ let A: Doc, B: Doc, C: Doc, O: Doc
 let creator: Awaited<ReturnType<typeof createActor>>
 let foreign: Doc, own: Doc
 
-const outside = 'You can only put this document in a scope where you hold "articles:create".'
+const outside = 'You can only put this document in a scope where you hold this capability: "articles:create".'
 const count = async () => (await app.payload.count({ collection: 'articles' })).totalDocs
 const duplicate = (id: ID, body: object) =>
   rest(app, 'POST', `/articles/${id}/duplicate`, { body, token: creator.token })

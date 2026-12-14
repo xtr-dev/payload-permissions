@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { TestApp } from './helpers/app.js'
 
-import { createActor, graphql, message, rest, severalInstances, startApp } from './helpers/app.js'
+import { createActor, graphql, message, rest, startApp } from './helpers/app.js'
 
 type ID = number | string
 type Doc = { id: ID } & Record<string, any>
@@ -176,7 +176,7 @@ describe('the same create by other routes', () => {
  * when every user of a collection with `trash: true` has been trashed. That is not a
  * new installation: nobody gets the first-user role there, and nobody picks roles.
  */
-describe.skipIf(!severalInstances)('first-register of the admin collection after every user was trashed', () => {
+describe('first-register of the admin collection after every user was trashed', () => {
   let trashed: TestApp
   let trashedRoles: Record<string, ID>
   beforeAll(async () => {

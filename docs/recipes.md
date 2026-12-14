@@ -179,4 +179,4 @@ With this config:
 
 Choose multi-tenant alone when every user of a tenant may do the same things. Choose this plugin alone when scopes are not tenants (teams, projects, single documents) or a document belongs to several scopes. Use both when you need tenant isolation with its tenant selector in the admin panel, and different rights per user inside a tenant.
 
-`tests/multiTenant.spec.ts` runs this config, the table and the two failures above, with `@payloadcms/plugin-multi-tenant` 3.96.0 and 3.50.0. It does not cover the tenant selector in the admin panel, a custom tenant field, or a grant resolver over the `tenants` array.
+`tests/multiTenant.spec.ts` runs this config, the table and the two failures above, with `@payloadcms/plugin-multi-tenant` 3.96.0 and 3.67.0. It does not cover the tenant selector in the admin panel, a custom tenant field, or a grant resolver over the `tenants` array.

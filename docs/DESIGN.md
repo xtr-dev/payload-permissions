@@ -200,12 +200,12 @@ Which collection applies: the `collection` option when given, otherwise the coll
 |---|---|---|
 | read, delete | no data | The table above. Payload applies the `Where`. |
 | readVersions | no data | The same decision, with the `Where` written for the versions collection: a scope field `team` becomes `version.team`, and the document's own id becomes `parent`. Payload has no default for this operation, so without a function every logged-in user reads all versions. |
-| update | incoming `data`, except for a bulk update on Payload 3.50.0 (see "Supported Payload versions") | The table above, and if `data` sets a scope field, every value it adds must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope where they do not hold the capability. A save that repeats the document's scopes must pass, because the admin panel sends the whole document. For an update of one document, the access function therefore reads the stored document when the data names a scope where the user holds nothing, and refuses unless the document carries that scope in the same field already. A bulk update names no document. There the field hook judges each document it reaches (see "The second check, in hooks"), and the access function returns the plain `Where`. On a collection with `scopeWriteChecks: false`, which has no such hook, it adds `{ <field>: { in: [<id>] } }` to the `Where` for each such scope instead, so the write reaches only documents that carry the value already. |
+| update | incoming `data`, except for a bulk update on older Payload versions (see "Supported Payload versions") | The table above, and if `data` sets a scope field, every value it adds must be a scope where the user holds the capability. A scoped holder cannot move a document into a scope where they do not hold the capability. A save that repeats the document's scopes must pass, because the admin panel sends the whole document. For an update of one document, the access function therefore reads the stored document when the data names a scope where the user holds nothing, and refuses unless the document carries that scope in the same field already. A bulk update names no document. There the field hook judges each document it reaches (see "The second check, in hooks"), and the access function returns the plain `Where`. On a collection with `scopeWriteChecks: false`, which has no such hook, it adds `{ <field>: { in: [<id>] } }` to the `Where` for each such scope instead, so the write reaches only documents that carry the value already. |
 | create | incoming `data` | Payload treats a `Where` from create access as "allowed", so the check never returns one. A scoped holder is allowed when the data names at least one scope and holds the capability in every scope it names. Data that names no scope is passed on to the second check (see "The second check, in hooks"), when the user holds the capability in at least one scope. |
 
 An update whose data names more than 20 scopes where the user does not hold the capability is refused outright, without a query. Where each such scope is a condition of the `Where`, it is a join on the SQL adapters for a field with many values: SQLite stops at 64 joins, and Postgres took seconds for 2,000. No document a user works on is in that many scopes where they hold nothing. Payload hands the data of a bulk update to the access function on 3.96.0 and not on 3.50.0 or 3.77.0. Where it does not, the limit does not apply to a bulk update, and the hook on the scope fields judges each document the update reaches.
 
-The conditions are not used for a scope field with many values on the collections the plugin checks itself, because they do not work there on every Payload version: the SQL adapters of newer versions (seen on 3.77.0 and 3.96.0, not on 3.50.0) ask all conditions on one such field of a single stored value, so `[A, B]` with one held and one foreign scope matched no document and the save was refused. On a collection with `scopeWriteChecks: false` a bulk update that repeats two or more foreign values of such a field therefore still changes nothing on those versions, which is the safe side.
+The conditions are not used for a scope field with many values on the collections the plugin checks itself, because they do not work there on every Payload version: the SQL adapters of newer versions (seen on 3.77.0 and 3.96.0) ask all conditions on one such field of a single stored value, so `[A, B]` with one held and one foreign scope matched no document and the save was refused. On a collection with `scopeWriteChecks: false` a bulk update that repeats two or more foreign values of such a field therefore still changes nothing on those versions, which is the safe side.
 
 Removing a scope is part of updating the document. A holder in team A may take team B off a document that is in both, or take A off and so end their own reach. Leaving a document in no scope at all is different: only holders of the capability everywhere reach such a document, so a scoped holder who empties the last scope field is refused (`messages.emptiedScope`).
 
@@ -254,7 +254,7 @@ Two details follow from where Payload makes its information available:
 - A collection hook is not told whether access control is overridden, and a field hook is. The scope field's hook therefore notes the data object of a create that overrides access, and the collection hook skips those. Payload passes both the same object. If a Payload version stopped doing that, trusted creates would be refused, which is the direction the tests notice.
 - A collection declared with `scopeWriteChecks: false` has no second check, so its create access keeps refusing data without a scope. `GET /api/access` reports no `create` for a scoped holder there, and the host's own create access has to cover it.
 
-The hook exists for two reasons. First, a collection whose access was not built with `perms.crud` (a hand-written function, or `perms.can` with another capability) cannot be used to put a document into a scope where the user holds nothing. Second, the update access function does not see the incoming data on every route of every supported Payload version (a bulk update on 3.50.0 passes none), so the move check cannot live there alone. Restoring a version is an update too, and the hook is what checks it. `scopeWriteChecks: false` on a collection leaves the hook out, for a host whose own access decides who may write where.
+The hook exists for two reasons. First, a collection whose access was not built with `perms.crud` (a hand-written function, or `perms.can` with another capability) cannot be used to put a document into a scope where the user holds nothing. Second, the update access function does not see the incoming data on every route of every supported Payload version (a bulk update on 3.67.0 and 3.78.0 passes none), so the move check cannot live there alone. Restoring a version is an update too, and the hook is what checks it. `scopeWriteChecks: false` on a collection leaves the hook out, for a host whose own access decides who may write where.
 
 The access function sees the data as the client sent it. The create check sees it with field defaults applied, and the update check sees each scope field's incoming value. A host hook that sets or changes a scope field later in the operation, in `beforeChange` for instance, runs after them and has to make its own check with `perms.has`.
 
@@ -369,8 +369,8 @@ All guards run in hooks, so they hold for REST, GraphQL and the Local API with `
 | Guard | Applies to |
 |---|---|
 | A system role cannot be deleted, cannot be moved to the trash, and its key cannot change. | Every write. |
-| A role or a grant in the trash gives nothing, and neither does anything on the document of a user in the trash. Taking one out is judged as creating it: the restorer must hold everything the role or grant contains, and may give the user's roles, capabilities and groups only under the rules for giving them. A write that changes what a grant in the trash contains, or who holds it, is judged like the same write outside the trash. | Access-controlled writes. |
-| `deletedAt` on a role, a grant or a user is a date or `null`. Anything else is refused with `400` before anything is stored. Payload's own validation lets `0`, `""` and `false` through, and the databases store them as the first second of 1970, as nothing, or as a value they cannot read back, so the same request trashed a role on one database and restored it on another. What a write does to the trash is read from the stored value and the one sent, never from whether the sent value is truthy. | Every write. |
+| A role or a grant in the trash gives nothing, and neither does anything a user in the trash holds, on their document or through grants and groups. A group declared with `membersField` gives its members nothing while it is in the trash. Taking one of these out is judged as creating it: the restorer must hold everything the role or grant contains, may give the user's roles, capabilities and groups only under the rules for giving them, and must be able to write every grant that the restore gives back, those made to the user, to the groups that list the user, and to the restored group for its members. A user or a group that holds nothing can be restored by whoever the host's access lets. A write that changes what a grant in the trash contains, or who holds it, is judged like the same write outside the trash. | Access-controlled writes. |
+| `deletedAt` is a date and time in ISO 8601 form (`2026-12-14T09:30:00.000Z`) or `null`, on a role, a grant, a user, and every collection named in the definition under `collections`, `groups` or `scopes`. Anything else is refused with `400` before anything is stored. Payload's own validation lets `0`, `""`, `false`, `"0"` and `"2020"` through, and the databases store them as the first second of 1970, as nothing, as a date nobody meant, or as a value they cannot read back, so the same request trashed a role on one database and restored it on another. What a write does to the trash is read from the stored value and the one sent, never from whether the sent value is truthy. | Every write. |
 | A role declared `protected` keeps the wildcard. | Every write. |
 | A role declared `codeOwned` takes its capabilities from the options when Payload starts, and a write that changes them is refused. | Every write except the plugin's own sync. |
 | A write cannot add a capability the code does not define. | Every write. |
@@ -387,8 +387,8 @@ All guards run in hooks, so they hold for REST, GraphQL and the Local API with `
 | A capability list sent as one string is checked and stored as a list of one. An entry that is not a string is refused with `400`. | Every write. |
 | A create of a user that carries a REST or GraphQL request is judged by the user of that request, also when access control is overridden: without a user it cannot carry non-empty roles or capabilities (`403`, `messages.anonymousGrant`), and with one the two rules above apply. Payload's `first-register` route exists for every auth collection, and creates the first account with access control overridden and the caller's data. The caller can be a visitor or a user who is logged in to another collection, so the rule cannot be "no user on the request". A host endpoint that calls `payload.create({ req, overrideAccess: true })` looks the same and is judged the same. The check is a field `beforeValidate` hook, so a role set later by a collection `beforeValidate` or `beforeChange` hook is stored. The one exception is the admin panel's collection while it has no users, trashed ones included: its first user may carry roles. | Every create that carries such a request. |
 | A duplicate is judged as a create of everything the copy will contain: the scopes of the copied document, the capabilities of a copied role, the whole of a copied grant, the roles, capabilities and groups of a copied user. For a user the judgement is made twice: by the field hooks, which know whether access control is overridden, and by a collection hook on the data as it will be stored. Payload versions before 3.78 put the copied value back in place of an empty one after the field hooks have run, so `roles: []` in the body of a duplicate of an administrator stored the administrator role. | Access-controlled writes. |
-| A lock on a role, a grant, a user or a document of a declared collection can be taken only by a user who may update that document. Payload's `payload-locked-documents` collection is writable by every logged-in user, and while somebody else's lock exists nobody can update or delete the document through the API. | Access-controlled writes to that collection. The admin panel takes its locks with access control overridden and is not affected. |
-| A query cannot sort by, or filter on, a field the user may not read, and cannot sort through a relationship into a collection the user reads only in part. See "Queries". | Every operation that takes a query under access control. |
+| A lock on a role, a grant, a user or a document of a declared collection can be taken only by a user who may update that document. Payload's `payload-locked-documents` collection is writable by every logged-in user, and while somebody else's lock exists nobody can update or delete the document through the API. The `document` of a lock must be exactly one `{ relationTo, value }` object with a text or a number as `value`. Payload stores a list of one as the same lock, so every other shape is refused and not interpreted. | Access-controlled writes to that collection. The admin panel writes its locks straight to the database, where no hook runs, and is not affected. |
+| A query is answered only in a form the plugin has judged. It cannot sort by, or filter on, a field the user may not read, cannot sort through a relationship into a collection the user reads only in part, and a filter through such a relationship matches only through documents the user reads. Every other spelling and shape is refused. See "Queries". | Every operation that takes a query under access control, on every collection. |
 | Nothing a scoped holder can write counts globally: global roles and capabilities are fields on the user document, which a user who holds `permissions:manage-grants` only in a scope cannot write. | By construction. |
 
 Removing is not limited to what the remover holds: a user who may edit a role, a user's fields or a grant may take away a capability they do not hold. Two users who both hold `permissions:manage-grants` can therefore take it away from each other.
@@ -443,14 +443,14 @@ Each row holds over REST, over GraphQL where Payload has the operation there, an
 | Duplicate | The copy must pass the create rule with all its scopes. `duplicate.spec.ts` | The copied roles, capabilities and groups count as added, and the copy is judged again as it will be stored. Payload turns duplicates off for auth collections unless the host sets `disableDuplicate: false` | The copied capabilities count as added | The whole copy is judged as a new grant |
 | Restore a version | Judged as the update it is. `restore.spec.ts` | The same. `restore.spec.ts` | The same | The same |
 | Move to the trash (`trash: true`) | Payload asks delete access | The host's delete access. A trashed user cannot log in | Refused for a system role, for every caller. `trash.spec.ts` | Needs `permissions:manage-grants` in the scope, as a delete. The grant gives nothing while it is there |
-| A `deletedAt` that is not a date or `null` (`0`, `""`, `false`) | The host's collection: Payload decides | Refused with `400`, nothing stored. `trash.spec.ts` | The same | The same |
+| A `deletedAt` that is not a full date and time or `null` (`0`, `""`, `false`, `"2020"`) | Refused with `400`, nothing stored, on the collections named in the definition. `restores.spec.ts` | Refused with `400`, nothing stored. `trash.spec.ts` | The same | The same |
 | A write to a document in the trash | The update rule | The update rule | The update rule | Judged as the same write outside the trash |
-| Restore from the trash | The update rule, on the stored scopes and those in the data | Judged as giving every role, capability and group on the document | Judged as adding every capability of the role | Judged as writing the whole grant |
+| Restore from the trash | The update rule, on the stored scopes and those in the data. A `membersField` group: judged as putting every member in it. `restores.spec.ts` | Judged as giving every role, capability and group on the document, every grant made to the user, and every `membersField` group that lists them. `restores.spec.ts` | Judged as adding every capability of the role | Judged as writing the whole grant |
 | Delete from the trash | Delete access | Delete access | Refused for a system role | Delete access |
 | `first-register` | Not a document write | Judged by the user of the request, for every user collection: roles, capabilities and groups. The first user of the admin panel's collection is the exception. `firstRegister.spec.ts`, `membership.spec.ts` | Not a role write | Not a grant write |
 | Login, refresh, forgot and reset password, unlock, verify | Not a document write | Payload writes only its own fields. `roles` and `capabilities` in the body are not stored | Not a role write | Not a grant write |
 | Login with an API key | Reads only | Reads only. The `permissions` field is put on the user after authentication, and no query on the collection shows it. `apiKey.spec.ts` | Reads only | Reads only |
-| A lock on a document (`payload-locked-documents`) | Needs update access to the document, for the collections named in the definition. `queries.spec.ts` | Needs the host's update access to the user | Needs `permissions:manage-roles` | Needs update access to the grant |
+| A lock on a document (`payload-locked-documents`), as one `{ relationTo, value }` object | Needs update access to the document, for the collections named in the definition. `queries.spec.ts` | Needs the host's update access to the user | Needs `permissions:manage-roles` | Needs update access to the grant |
 | A write with `locale=all` | A scope field cannot be localized, so there is one value. `localized.spec.ts` | The fields are not localized | The fields are not localized | The fields are not localized |
 | Local API with `overrideAccess: true`, outside a request | Trusted | Trusted | The system role rules still apply | Trusted |
 | Local API with `overrideAccess: true`, carrying a REST or GraphQL request | Trusted | A create is judged by the user of the request. An update is trusted | The system role rules still apply | Trusted |
@@ -463,30 +463,88 @@ Writing the table found gaps, which are closed. A duplicate of a role copied cap
 
 A query can tell its sender about documents and fields they cannot read. A list of comments sorted by `post.title` is in the order of titles the reader may not see, and with one post of their own to retitle they can work a hidden title out one comparison at a time. A filter on `post.title` says which comments belong to a post with that title.
 
-Payload closes part of this itself, and how much depends on the version. The table is what was measured on 3.50.0, 3.60.0 and 3.77.0, and on 3.96.0. The change to `where` came with 3.78.0. In which release between 3.78.0 and 3.96.0 the change to `sort` came was not looked up.
+Payload closes part of this itself, and how much depends on the version. Payload also reads more than one spelling of the same query: `AND` and `Or` are `and` and `or`, and `post__title` is `post.title`, in `where` and in `sort`. The table is what Payload did by itself on SQLite, with the plugin's hook taken off, for a user who reads some posts and not others.
 
-| | Payload 3.50.0 to 3.77.0 | Payload 3.96.0 |
-|---|---|---|
-| `where` on a field the user may not read | Refused | Refused |
-| `where` through a relationship (`post.title`) | Not constrained: matches through documents the user cannot read | Constrained by the read access of the related collection |
-| `sort` on a field the user may not read | Not checked | Refused |
-| `sort` through a relationship | Not constrained | Refused when the user reads none of the related collection. Not constrained when they read part of it |
+| | Payload 3.67.0 to 3.87.0 | Payload 3.88.0 and 3.89.0 | Payload 3.90.0 to 3.96.0 |
+|---|---|---|---|
+| `where` on a field the user may not read | Refused | Refused | Refused |
+| `where` through a relationship (`post.title`, `post__title`, under `OR`) | Not constrained: matches through documents the user cannot read | Not constrained | Constrained by the read access of the related collection |
+| `sort` on a field the user may not read, in the collection or a related one | Not checked | Refused | Refused |
+| `sort` through a relationship, for a user who reads none of the related collection | Not checked | Refused | Refused |
+| `sort` through a relationship, for a user who reads part of it | Not constrained: the order is that of all related documents | Not constrained | Not constrained |
 
-The plugin puts a `beforeOperation` hook on every collection of the config, and in `onInit` on the collections Payload adds itself. It looks at `where`, `sort`, the `field` of `findDistinct` and the `where` and `sort` of `joins`, for every operation that takes them (`find`, `findByID`, `count`, `findDistinct`, bulk update, bulk delete), unless access control is overridden. On every supported version:
+Run on 3.67.0, 3.78.0, 3.87.0, 3.88.0, 3.89.0, 3.90.0, 3.92.0 and 3.96.0. The last row is open on every version, so the plugin's check is needed on all of them.
 
-- A path that names a field whose read access refuses the request is refused, in the collection itself and in a related one.
-- A `sort` through a relationship into a collection the plugin guards (the roles, the grants, the user collections and the collections of the definition) is refused unless the user's read access to that collection is unconditional. An order cannot be constrained after the fact.
-- A `where` through a relationship into such a collection gets the constraint of the related collection's read access added, on the same related document. Through a field with several values, a join or a relationship to several collections the path is refused instead when the user reads only part of the related collection: the database adapters do not all apply two conditions to one and the same related document there. Payload 3.78.0 and later would answer such a query safely by itself, and the plugin still refuses it, so that the rule is the same on every version.
-- A user who reads none of the related collection is refused.
+#### The rule
 
-A refusal is Payload's own `The following path cannot be queried: <path>` with status `400`. `tests/queries.spec.ts` has the cases.
+The plugin does not look for queries to refuse. It reads a query into the one form it knows, judges that form, and hands Payload the form it judged in place of what was sent. A query it cannot read into that form is refused. A spelling or an operator that a later Payload version adds is therefore refused until the plugin has a rule for it.
 
-What this does not cover:
+The check is a `beforeOperation` hook on every collection of the config, and in `onInit` on the collections Payload adds itself. It runs for every operation that takes a query (`find`, `findByID`, `count`, `findDistinct`, `findVersions`, `countVersions`, bulk update, bulk delete) unless access control is overridden, and looks at `where`, `sort`, the `field` of `findDistinct` and `joins`. A refusal is Payload's own `The following path cannot be queried: <path>` with status `400`.
 
-- **Queries on the versions of a collection, before Payload 3.67.** Payload runs no collection hook for `findVersions` there, so the plugin does not see the query. On those versions a `sort` on `/api/<slug>/versions` by a hidden field or through a relationship, and a `where` through a relationship, are as Payload leaves them (the left column above). It matters for collections with versions whose `readVersions` lets the user in.
-- **Versions of globals.** They have no collection hooks on any version.
-- **A relationship into a collection the plugin does not guard.** If its read access returns a constraint that you wrote, sorting through the relationship is not refused. The field check still applies.
-- **What a user may know anyway.** Sorting or filtering by the relationship field itself compares ids, and a reader of a comment sees the id of its post.
+#### The form of a query
+
+- **`where`** is an object. A key is `and` or `or` with a list of such objects, or a path with an object of operators. `AND`, `Or` and the other casings are written as `and` and `or`. Two keys of one object that come out the same, such as `and` next to `AND` or `post.title` next to `post__title`, are refused.
+- **A path** is field names with dots between them. `__` is read as a dot.
+- **An operator** is one of `equals`, `not_equals`, `in`, `not_in`, `all`, `exists`, `contains`, `like`, `not_like`, `greater_than`, `greater_than_equal`, `less_than`, `less_than_equal`, `near`, `within` and `intersects`. Its value is a text, a number, a boolean, `null`, a date, or a list of those. Two objects are values as well: `{ relationTo, value }` with `equals` and `not_equals` and in a list, and `{ type, coordinates }` with `within` and `intersects` on a point field. Every other object is refused, because Payload or a database adapter could read it as a query of its own.
+- **`sort`** is a text or a list of texts. Each text is split at its commas, and each piece is a path with or without `-` in front. Empty pieces are dropped.
+- **The `field` of `findDistinct`** is one path.
+- **`joins`** is `false`, or an object from the path of a join field to `false` or to an object with `count`, `limit`, `page`, `sort` and `where`. The `where` and the `sort` are a query on the joined collection.
+
+Every path is resolved against the fields of the collection, one name at a time:
+
+| The name is | What may follow it |
+|---|---|
+| A text, textarea, email, code, number, date, checkbox, select, radio or point field | Nothing |
+| A group or a named tab | A field of it |
+| An array | A field of its rows, or `id` |
+| A blocks field | A field of one of its blocks, or `id`, `blockType` or `blockName` |
+| A JSON or rich text field | Any number of names of letters, digits and `_`, for a path inside the stored value |
+| A relationship or an upload to one collection | Nothing, `id`, or a path in the related collection |
+| A relationship to several collections | Nothing, `value` or `relationTo` |
+| A join on one collection | Nothing, or a path in the joined collection |
+| A field declared with `virtual: '<path>'` | The field is replaced by that path first, as Payload does |
+| `id`, and `_id` as the whole path | Nothing |
+
+A localized field may have a locale code after its name. A path that ends at a group, an array, a blocks field or a tab is refused, and so is a path with a name that is not in the table.
+
+Payload calls the same hook for a read of documents and for a read of their versions and does not say which. On a collection with versions a path is therefore also resolved against the fields of a version: `version.<a path in the document>`, `parent`, `createdAt`, `updatedAt`, `latest`, `autosave`, `snapshot` and `publishedLocale`. A path is judged in each of the two readings in which it resolves.
+
+#### The judgement
+
+- **Fields.** Every field on the path is asked for its read access, in the collection itself and in the related ones. A field with `hidden: true` is refused unless the operation was called with `showHiddenFields`. A field whose value a hook computes (`virtual: true`) has nothing stored and is refused.
+- **Other collections.** Each step from a relationship or a join into another collection asks the read access of that collection, whether the plugin guards it or the host wrote its access. If the user reads all of it, the path stands. If the user reads none of it, the path is refused.
+- **A collection the user reads in part.** Its read access returns a constraint. A `sort` and the `field` of `findDistinct` are refused: an order cannot be constrained after the fact. A `where` gets the constraint added, written about the related document: with `{ team: { in: [1] } }` as the read access of posts, `{ 'post.title': { like: 'a' } }` becomes `{ and: [{ 'post.title': { like: 'a' } }, { 'post.team': { in: [1] } }] }`.
+- **Several related documents.** Where the step can lead to more than one document, the constraint cannot be tied to the document that the condition matched: the database adapters do not all apply two conditions to one and the same related document. That is a relationship with `hasMany`, a relationship in the rows of an array or of blocks, a join, and every step after one of those. Such a path is refused for a user who reads part of the related collection.
+- **How many constraints.** Conditions that must hold together, the keys of one object and the entries of an `and`, get a constraint they share once. The entries of an `or` get it once when every entry needs it, and each for itself otherwise. A query that would need more than 8 copies is refused. Every copy is a join on SQL: 20 copies took 1.3 seconds on Postgres, and SQLite refuses a statement with more than 200 tables.
+- **How many conditions.** One query may step into collections the user reads in part 20 times, counted over all its conditions, and is refused beyond that. From 3.90.0 Payload adds the read constraint to every such condition itself, with two joins each on SQL, and SQLite refuses a join of more than 64 tables: 50 conditions answered `500` there. With 20 conditions the same filter took 24 ms on SQLite and 325 ms on Postgres for the scoped reader, against 11 ms and 60 ms for the administrator, whose conditions are not counted because they need no constraint.
+- **A join on several collections** has one query for all of them. It is judged in each, and refused when it would need a constraint.
+
+#### How it is tested
+
+`tests/queries.spec.ts` has the cases by name. `tests/queryOracle.spec.ts` does not know the cases. It walks the fields of an extended dev app and makes every path through them of up to two relationships, in documents and in versions. It writes each path in several spellings (`.`, `__`, both, and wrong on purpose), puts it in `where` under nestings of `and`, `or`, `AND`, `OR`, `Or` and `And`, in `sort` as a text, a list and a comma list with and without `-`, in `findDistinct` and in the query of a join. It sends each over REST as a list, a count and a bulk update that every document refuses, through the Local API and through GraphQL, as two users. Then it changes everything those users cannot read (hidden posts, hidden fields of visible documents, what another user holds, what a role contains) and sends every query again. A query passes when it was refused, or when both answers are the same in ids, order, counts and the documents the bulk update reached. The default run is about 2,100 queries, and `ORACLE_ROUNDS` multiplies the random part. The same file sends the 69 addresses that the list views of the dev app's admin panel produce, as a scoped user and as the administrator, and expects every one of them answered except the six that name a field the scoped user may not read.
+
+#### What the rule refuses that Payload would answer
+
+A host may meet these in its own queries. Each is refused for every user, the administrator included, unless access control is overridden:
+
+- An object as the value of an operator, other than the two named above. That includes a nested query in `contains` or `like` on a JSON field.
+- A path that ends at a group, an array, a blocks field or a tab.
+- A path through a relationship to several collections beyond `value` and `relationTo`.
+- A field with `hidden: true` without `showHiddenFields`, and a field with `virtual: true`. The plugin's own `permissions` field on a user is one: `where[permissions][exists]=true` answers `400`.
+- `and` next to `AND` in one object.
+
+And these for a user who reads only part of a related collection, where the same user reads the documents themselves:
+
+- A `sort` or a `findDistinct` through the relationship, such as `sort=team.name` for an editor of one team's posts who may not read all teams. The admin panel does not offer such a sort.
+- A `where` through a relationship with several values, through array rows or blocks, or through a join.
+- A `where` with more than 20 conditions through such relationships, or with more than 8 that cannot share their constraint, such as an `or` of ten entries of which some go through the relationship and some do not.
+
+A host that needs one of these for a list of its own can run the query in server code with `overrideAccess: true` after its own check, or give the users read access to all of the related collection and hide its fields with field access.
+
+#### What this does not cover
+
+- **Versions of globals.** A global has no hook that runs before a query on its versions, on any Payload version. Such a query is as Payload leaves it (the table above), for a user whom the global's `readVersions` lets in.
+- **What a user may know anyway.** Sorting or filtering by the relationship field itself compares ids, and a reader of a comment sees the id of its post. The time a document was last written is readable with the document, also when the write changed only a field the reader may not see.
 
 ### Entry points without a rule or a test
 
@@ -499,7 +557,7 @@ The plugin has no rule of its own for these, and `tests/` does not exercise them
 - **Live preview.** It reads documents through the same REST or Local API reads as any client, with the user's access.
 - **Folders and query presets.** They are collections that Payload adds, with access rules of Payload's own. They get the query hook in `onInit`. A preset stores a `where` and a `sort` that the list view then sends as an ordinary query.
 - **Import and export** (`@payloadcms/plugin-import-export`). An import creates documents through the Local API from a job, so the sentence on jobs applies. An export reads with what that plugin passes as access control, which the plugin does not change.
-- **The form state of the admin panel.** It computes field permissions with the access functions and takes the document lock, with access control overridden. Anybody who can open a document in the admin panel therefore holds its lock while they have it open, and the panel offers the next editor to take over. Set `lockDocuments: false` through `roles.overrides` or `grants.overrides` to have no locks on those collections.
+- **The form state of the admin panel.** It computes field permissions with the access functions. It takes the document lock by writing to the database adapter (`payload.db.create`), which runs no hook and asks no access, so the lock rule does not see it. Anybody who can open a document in the admin panel therefore holds its lock while they have it open, and the panel offers the next editor to take over. Set `lockDocuments: false` through `roles.overrides` or `grants.overrides` to have no locks on those collections.
 
 ## Threat model
 
@@ -512,9 +570,10 @@ The plugin has no rule of its own for these, and `tests/` does not exercise them
 - A visitor, or a user of another collection, giving themselves roles, capabilities or membership of a group that holds grants at sign-up, with a REST or GraphQL create, through Payload's `first-register` route or a host endpoint that passes the request on.
 - A copy that holds more than its maker may create: a duplicate of a document in a scope where they hold nothing, of a role with capabilities they lack, of a grant, or of a user with roles, capabilities or groups.
 - A user being put in a group, by themselves or by somebody else, by a writer who could not create the group's grants for them.
-- A query that gives away what it does not show: a sort or a filter on a field the user may not read, or through a relationship into a collection they read only in part. "Queries" says what is left open on older Payload versions.
+- A query that gives away what it does not show: a sort or a filter on a field the user may not read, or through a relationship into a collection they read only in part, in any spelling Payload accepts. "Queries" says what is left open for the versions of globals.
 - A user without update rights locking a role, a grant, another user or a document of a declared collection through Payload's locks collection, which would keep an administrator from changing it through the API.
-- A `deletedAt` that is not a date on a role, a grant or a user, which the databases store in ways that trash, restore or break the document.
+- A `deletedAt` that is not a date and time on a role, a grant, a user or a document of a collection named in the definition, which the databases store in ways that trash, restore or break the document.
+- A restore from the trash that gives back what the restorer could not give: a user with grants or memberships, or a `membersField` group with grants.
 - A way around the delete rules through the trash, and a refusal that names what a role contains to somebody who may not read it.
 - An installation locked out by mistake, by deleting or re-keying a system role or by removing the wildcard from a protected role.
 - A capability that outlives its removal. A capability taken from a role stays usable for checks for at most the documented bound, and cannot be turned into stored data in that time. Writes to roles, to a user's roles and capabilities and to grants are decided from the roles as stored, not from an instance's copy.
@@ -528,9 +587,9 @@ The plugin has no rule of its own for these, and `tests/` does not exercise them
 - Putting `access` on every collection, global and custom endpoint. A collection with no access function is open to any logged-in user, as in any Payload app. The plugin changes access only on the collections named in `enforce`. Scope and group collections are no exception: a `teams` collection without `access` lets any user delete a team, and with it the grants the team holds.
 - Code that calls the Local API with `overrideAccess: true`, including other plugins' endpoints that do so.
 - `readVersions` on collections whose access is written by hand: use `perms.canReadVersions`. `perms.can` would compare version ids with document ids there.
-- Trashed documents. Putting a user, a group or a scope document in Payload's trash runs no delete hook, so their grants stay until the document is deleted for good. A trashed user cannot log in, so their grants give nothing meanwhile. A trashed scope document still has its documents, and grants in it keep working.
+- Trashed documents. Putting a user, a group or a scope document in Payload's trash runs no delete hook, so their grants stay until the document is deleted for good. A trashed user cannot log in, so their grants give nothing meanwhile. A trashed `membersField` group gives nothing either, because its members are found by a read that leaves the trash out. A trashed group declared with `userField` keeps giving its grants: membership is then a field on the user, and nothing looks at the group document. With `groupsOf` the host's function decides. A trashed scope document still has its documents, and grants in it keep working. Delete a group or a scope for good to end what it gives.
 - Old versions of a document that has moved. A version is a copy of the document with the scope it had then, and `readVersions` goes by the copy. Somebody who could read a document while it was in their team can still read the versions from that time after it has moved to another team, and cannot read the later ones. Deleting those versions is the way to take them back.
-- Atomic checks. Every guard reads what is stored and then lets Payload write, without a lock. A second request that finishes between the two is not seen: a role can gain a capability between the moment a grant of it was judged and the moment the grant is saved. The window is one request, and a host hook that waits inside a write makes it longer.
+- Atomic checks. Every guard reads what is stored and then lets Payload write, without a lock. A second request that finishes between the two is not seen: a role can gain a capability between the moment a grant of it was judged and the moment the grant is saved. The window is one request, and a host hook that waits inside a write makes it longer. The same window loses a removal. A scoped holder who sends a document's scope list as they read it, `[A, B]`, while an administrator takes `B` out, is judged against the stored `[A, B]` as adding nothing, and the write that lands last puts `B` back. On MongoDB the later of the two writes can answer `500` with a write conflict instead. Nobody gains a right this way, and the administrator has to repeat the removal. Payload has no way to make a write conditional on the version of the document it read.
 - Removing a scope from a document that stays in another. A holder who may update a document may take it out of one of its scopes, also one where they hold nothing. Leaving it in no scope at all needs the capability everywhere, on collections with the plugin's scope check.
 - Authentication, sessions, API keys and password policy.
 - What `superAdmin` returns. If it trusts a field a user can edit, the user is a super user.
@@ -540,6 +599,7 @@ The plugin has no rule of its own for these, and `tests/` does not exercise them
 - Everything a `groupsOf` function or a grant resolver reads. The plugin does not know which fields of the user document such a function goes by. Give each of them field access, and remember that Payload's `first-register` route does not ask field access: a second user collection that is still empty takes those fields from the body of a visitor's request. A `beforeValidate` hook on the collection that clears them for a create without a user closes that.
 - A grant resolver or `groupsOf` function that throws. The plugin works out what a user holds when the user is authenticated, so the error ends the authentication: Payload logs it and goes on as for a request without a user. A failing lookup locks users out and does not let them in.
 - Locks taken through the admin panel. Anybody who can open a document there holds its lock while they have it open. See "Entry points without a rule or a test".
+- Reading and deleting other users' locks. Payload lets every logged-in user read the locks collection and delete a lock, whoever holds it. A lock says who has which document open.
 - A user who locks a document they may update. Where the host lets users update their own account, a user can lock it, and an administrator's change to that account answers `423` until the lock is deleted or runs out. An administrator can delete the lock.
 - Collections with `scopeWriteChecks: false`: their own access decides who may create and move documents.
 - The admin panel: `hidden` and the client hook decide what is shown, never what is allowed.
@@ -548,7 +608,7 @@ The plugin has no rule of its own for these, and `tests/` does not exercise them
 
 ## With `@payloadcms/plugin-multi-tenant`
 
-Read in version 3.96.0 of that package (its `types.d.ts`, `withTenantAccess.js` and `getUserTenantIDs.js`), and run by `tests/multiTenant.spec.ts` on 3.96.0 and 3.50.0:
+Read in version 3.96.0 of that package (its `types.d.ts`, `withTenantAccess.js` and `getUserTenantIDs.js`), and run by `tests/multiTenant.spec.ts` on 3.96.0 and 3.67.0:
 
 - It adds a tenant field to each listed collection and wraps the collection's existing access functions. The wrapper calls the original function, and for users who do not have access to all tenants it adds `{ tenant: { in: <the user's tenant ids> } }` with `and`.
 - The user's tenants are an array field on the user (`tenants: [{ tenant }]`), and `rowFields` lets the host add fields to each row.
@@ -578,16 +638,16 @@ When to use which is in [docs/recipes.md](https://github.com/xtr-dev/payload-per
 
 ## Supported Payload versions
 
-The peer range is `^3.50.0`, higher than the `^3.37.0` of the other xtr.dev plugins. Two things set it:
+The peer range is `^3.67.0`, higher than the `^3.37.0` of the other xtr.dev plugins. Three things set it:
 
-- **Version restore.** From 3.50.0, `restoreVersion` runs the field `beforeValidate` hooks and field access of an update on the version it writes back. Before that it checked update access without data and wrote the old version straight to the database, so none of the plugin's write rules saw it. Run on 3.49.1: a scoped holder restores a version and moves the document into a scope where they hold nothing, a user without `permissions:manage-grants` restores their own old roles, and the same for a role's capabilities and a grant, when the host turned versions on for those collections. `tests/restore.spec.ts` covers the four cases and fails on 3.49.1.
+- **Queries on versions.** From 3.67.0, a query on the versions of a document (`findVersions`, `countVersions`) runs the `beforeOperation` hooks of its collection. Before that the plugin's check on `sort` and `where` did not see such a query, and a user who may read the versions of a collection could sort and filter them by fields they may not read. See "Queries".
+- **Version restore.** From 3.50.0, `restoreVersion` runs the field `beforeValidate` hooks and field access of an update on the version it writes back. Before that it checked update access without data and wrote the old version straight to the database, so none of the plugin's write rules saw it. `tests/restore.spec.ts` covers a scoped holder, a user's roles, a role's capabilities and a grant.
 - **Emptying a capability list.** Before 3.41.0, updating a text field with many values to an empty list leaves the stored values in place on SQLite and Postgres, so the last capability could not be taken from a role, a user or a grant.
 
-Two things that Payload 3.50.0 does differently from 3.96.0 shaped the hooks, and both are tested on both versions:
+Three things that the older supported versions do differently from 3.96.0 shaped the hooks. CI runs the tests on 3.67.0 and on 3.96.0:
 
-- A bulk update (`PATCH /api/<collection>?where=…`) does not pass the incoming data to update access on 3.50.0, and does on 3.96.0. The move check is therefore also a field hook. Where only the hook sees the move, Payload reports the refusal per document and answers `400`. Where the access function sees it, the answer is `403`.
+- A bulk update (`PATCH /api/<collection>?where=…`) does not pass the incoming data to update access on 3.67.0 and 3.78.0, and does on 3.96.0. The move check is therefore also a field hook. Where only the hook sees the move, Payload reports the refusal per document and answers `400`. Where the access function sees it, the answer is `403`.
 - On a duplicate, Payload before 3.78.0 puts the copied document's value in place of an empty one after the field hooks have run. The roles, capabilities and groups of a copied user are therefore judged a second time, in a collection hook that sees the data as it will be stored.
-- Payload runs the hooks of a collection for a query on its versions from 3.67.0 on. Before that the plugin's check on `sort` and `where` does not see such a query (see "Queries").
-- On 3.50.0 the `beforeDelete` hooks of a delete by id run before the document is looked up with the constraint that delete access returned, so they also run for a delete that is then refused. The grants of a deleted document are therefore only looked up there, and deleted in `afterDelete`.
+- On 3.67.0 and 3.78.0 the `beforeDelete` hooks of a delete by id run before the document is looked up with the constraint that delete access returned, so they also run for a delete that is then refused. The grants of a deleted document are therefore only looked up there, and deleted in `afterDelete`.
 
 The plugin's own collections get a `readVersions` function (`permissions:manage-roles` for roles, `permissions:manage-grants` held everywhere for grants). It matters only when a host turns versions on for them through `roles.overrides` or `grants.overrides`: Payload would otherwise let every logged-in user read every old version.
