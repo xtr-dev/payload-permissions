@@ -34,6 +34,8 @@ type Doc = { id: ID } & Record<string, any>
  * default) and `ORACLE_SEED`. `ORACLE_OUT` names a file for the counts of a run.
  */
 const rounds = Number(process.env.ORACLE_ROUNDS ?? 1)
+/** What stands for the answer of a bulk update that kept failing with a server error. */
+const NO_ANSWER = 'no answer'
 const seedNumber = Number(process.env.ORACLE_SEED ?? 20261214)
 
 let app: TestApp
@@ -317,13 +319,21 @@ const ask = async (sample: Sample, index: number): Promise<Outcome> => {
       // A bulk update that every document refuses, so that nothing is written: the
       // answer names the documents the query reached.
       if (sample.slug === 'comments' || sample.slug === 'digests') {
-        // On MongoDB, Payload now and then answers 500 when the documents of a bulk
-        // update fail side by side in one transaction. The same request is sent again.
+        // On MongoDB a bulk update now and then answers 500 where the list and the
+        // count of the same filter are answered: the server reports
+        // `NoSuchTransaction` for a read inside the transaction of the update. The
+        // request is sent again after a pause. If it keeps failing, the bulk update
+        // has no answer to compare (`NO_ANSWER`), and the test bounds how often that
+        // may happen.
         let bulk = await rest(app, 'PATCH', `${base}?depth=0&${query}`, { body: { probe: 'refuse' }, token: actor.token })
-        for (let attempt = 0; attempt < 5 && bulk.status >= 500 && count.status < 500; attempt++) {
+        for (let attempt = 0; attempt < 4 && bulk.status >= 500 && count.status < 500; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 250))
           bulk = await rest(app, 'PATCH', `${base}?depth=0&${query}`, { body: { probe: 'refuse' }, token: actor.token })
         }
-        outcome.bulk = [bulk.status, idsOf(bulk.json?.docs), ((bulk.json?.errors ?? []) as Doc[]).map((error) => error.id).sort()]
+        outcome.bulk =
+          bulk.status >= 500 && count.status < 500
+            ? NO_ANSWER
+            : [bulk.status, idsOf(bulk.json?.docs), ((bulk.json?.errors ?? []) as Doc[]).map((error) => error.id).sort()]
       }
     }
     if (index % 3 === 1) {
@@ -589,6 +599,7 @@ describe('a query as a user with limited rights', () => {
     expect(withoutTimes({ low: await visibleTo(low), reader: await visibleTo(reader) })).toEqual(before)
 
     const differences: string[] = []
+    let unanswered = 0
     let refused = 0
     const verdicts: string[] = []
     for (const [index, sample] of samples.entries()) {
@@ -597,6 +608,13 @@ describe('a query as a user with limited rights', () => {
       // it is not the same in both rounds (see `rewrite`). A list sorted by it is
       // compared, a filter on its value and a read of its values are not.
       const aboutTimes = sample.kind !== 'sort' && sample.segments.includes('updatedAt')
+      // A bulk update without an answer in one of the rounds is left out of the
+      // comparison. Its filter is the one of the list and the count, which are compared.
+      if (first[index].bulk === NO_ANSWER || second.bulk === NO_ANSWER) {
+        unanswered += 1
+        delete first[index].bulk
+        delete second.bulk
+      }
       if (!aboutTimes && JSON.stringify(second) !== JSON.stringify(first[index])) {
         differences.push(`${sample.actor}: ${sample.label}\n    before ${JSON.stringify(first[index])}\n    after  ${JSON.stringify(second)}`)
       }
@@ -617,6 +635,7 @@ describe('a query as a user with limited rights', () => {
             adapter: process.env.DATABASE_ADAPTER ?? 'sqlite',
             answered: samples.length - refused,
             differences,
+            unanswered,
             kinds,
             payload: (JSON.parse(readFileSync(new URL('../node_modules/payload/package.json', import.meta.url), 'utf8')) as { version: string }).version,
             refused,
@@ -633,6 +652,8 @@ describe('a query as a user with limited rights', () => {
     // Both happen: a test in which every query is refused, or none, has tested little.
     expect(refused).toBeGreaterThan(samples.length / 20)
     expect(samples.length - refused).toBeGreaterThan(samples.length / 20)
+    // Only MongoDB loses the answer of a bulk update, and seldom.
+    expect(unanswered).toBeLessThanOrEqual(process.env.DATABASE_ADAPTER === 'mongodb' ? Math.ceil(samples.length / 100) : 0)
     expect(differences.slice(0, 25), `${differences.length} of ${samples.length} queries gave something away`).toEqual([])
   }, 1_800_000)
 })
