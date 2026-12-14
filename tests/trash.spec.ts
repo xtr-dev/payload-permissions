@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { TestApp } from './helpers/app.js'
 
-import { createActor, grant, message, rest, severalInstances, startApp } from './helpers/app.js'
+import { createActor, grant, message, rest, startApp } from './helpers/app.js'
 
 type ID = number | string
 type Doc = { id: ID } & Record<string, any>
@@ -67,7 +67,7 @@ describe('a system role in a roles collection with trash', () => {
     expect(await trashed('roles', roles.admin)).toBe(false)
   })
 
-  it.skipIf(!severalInstances)('is taken out of the trash at the next start when the database has it there', async () => {
+  it('is taken out of the trash at the next start when the database has it there', async () => {
     // Straight into the database, as an installation has it that trashed the role
     // before this rule existed.
     await app.payload.db.updateOne({ id: roles.editor, collection: 'roles', data: { deletedAt: now() } as never })
@@ -182,8 +182,9 @@ describe('a scope document in the trash', () => {
  * the database. The plugin's collections accept a date or `null` and nothing else.
  */
 describe('a deletedAt that is not a date', () => {
-  const refusal = 'deletedAt must be a date, or null to take the document out of the trash.'
-  const odd: unknown[] = [0, 1, '', ' ', 'soon', false, true, [], {}]
+  const refusal = 'deletedAt must be a date and time in ISO 8601 form, or null to take the document out of the trash.'
+  // The last four are dates to JavaScript, and the databases store different things for them.
+  const odd: unknown[] = [0, 1, '', ' ', 'soon', false, true, [], {}, '0', '2020', '2020-01-01', 'December 17, 2026']
   /** The value as the database has it, read without any hook. */
   const raw = async (collection: string, id: ID): Promise<unknown> => {
     const row = await app.payload.db.findOne<Doc>({ collection, where: { id: { equals: id } } } as never)

@@ -1,8 +1,5 @@
 import type { CollectionConfig, Config, Payload, SanitizedConfig } from 'payload'
 
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-
 import { GRAPHQL_POST } from '@payloadcms/next/routes'
 import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
 import { BasePayload, buildConfig, handleEndpoints } from 'payload'
@@ -11,20 +8,6 @@ import type { Permissions, PermissionsPluginOptions } from '../../src/index.js'
 
 import { createFixture } from '../../dev/fixture.js'
 import { permissionsPlugin } from '../../src/index.js'
-
-/**
- * Whether this process can hold more than one Payload instance on the database of this
- * run. Older versions of Payload's MongoDB adapter register their models on mongoose's
- * global connection, and a second instance fails with `OverwriteModelError`. Tests that
- * need a second instance are skipped there; they run on the other adapters and on
- * current Payload.
- */
-export const severalInstances: boolean =
-  process.env.DATABASE_ADAPTER !== 'mongodb' ||
-  readFileSync(
-    createRequire(import.meta.url).resolve('@payloadcms/db-mongodb').replace(/index\.js$/, 'init.js'),
-    'utf8',
-  ).includes('this.connection.model(')
 
 type Fixture = ReturnType<typeof createFixture>
 type ID = number | string
@@ -150,15 +133,6 @@ export const startApp = (
     overrides.extra,
   )
 }
-
-/** The minor version of the installed Payload 3: 50 for 3.50.0. Its package does not export `package.json`, so the file is read. */
-export const payloadMinor: number = Number(
-  (
-    JSON.parse(readFileSync(new URL('../../node_modules/payload/package.json', import.meta.url), 'utf8')) as {
-      version: string
-    }
-  ).version.split('.')[1],
-)
 
 let counter = 0
 

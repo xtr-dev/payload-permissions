@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { PermissionChangeEvent } from '../src/index.js'
 import type { Actor, TestApp } from './helpers/app.js'
 
-import { createActor, rest, severalInstances, startApp } from './helpers/app.js'
+import { defaultMessages } from '../src/messages.js'
+import { createActor, rest, startApp } from './helpers/app.js'
 
 let app: TestApp
 let admin: Actor
@@ -236,7 +237,7 @@ describe('defaults for new users', () => {
     expect((await storedUser(member)).roles).toEqual([roleID.member])
   })
 
-  it.skipIf(!severalInstances)('gives the first user of the empty admin collection the first-user role', async () => {
+  it('gives the first user of the empty admin collection the first-user role', async () => {
     const other = await startApp('guards-first', {
       options: { firstUserRole: 'admin', userCollections: ['users', 'customers'] },
     })
@@ -257,7 +258,7 @@ describe('defaults for new users', () => {
     }
   })
 
-  it.skipIf(!severalInstances)('refuses roles and capabilities from an anonymous first registration outside the admin collection', async () => {
+  it('refuses roles and capabilities from an anonymous first registration outside the admin collection', async () => {
     // Payload's first-register route creates the first account of any auth collection
     // with access control overridden and the visitor's own data.
     const other = await startApp('guards-register', { options: { userCollections: ['users', 'customers'] } })
@@ -364,5 +365,27 @@ describe('messages', () => {
     const spy = vi.fn()
     await app.payload.update({ id: roleID.admin, collection: 'roles', data: { capabilities: [] } }).catch((error: Error) => spy(error.message))
     expect(spy).toHaveBeenCalledWith('The role "admin" must keep the capability "*".')
+  })
+
+  it('keeps a capability in one piece in the toast of the admin panel', () => {
+    // The panel shows the text before the first colon of a refusal, then the rest as
+    // a list split at the commas (`createErrorsFromMessage` in @payloadcms/ui).
+    const shown = (text: string): string[] => {
+      const colon = text.indexOf(':')
+      return colon === -1 ? [text] : [text.slice(0, colon), ...text.slice(colon + 1).split(',').map((part) => part.trim())]
+    }
+    const values = { capabilities: ['posts:create', 'teams:read'], capability: 'posts:create', ids: ['7'], key: 'editor' }
+    for (const [name, write] of Object.entries(defaultMessages)) {
+      const parts = shown((write as (args: typeof values) => string)(values))
+      for (const part of parts) {
+        // A part that names a capability names all of it.
+        expect(!part.includes('posts') || part.includes('posts:create'), `${name}: ${part}`).toBe(true)
+        expect(!part.includes('teams') || part.includes('teams:read'), `${name}: ${part}`).toBe(true)
+      }
+    }
+    expect(shown(defaultMessages.outsideScope({ capability: 'posts:create' }))).toEqual([
+      'You can only put this document in a scope where you hold this capability',
+      '"posts:create".',
+    ])
   })
 })

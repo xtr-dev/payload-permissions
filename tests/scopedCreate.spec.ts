@@ -99,7 +99,7 @@ describe('create access for a holder in a scope, asked without a scope in the da
     // Team A alone would do, but the default adds organisation D to the document.
     const withDefault = await rest(app, 'POST', '/posts', { body: { team: teamA.id, title: 'default added' }, token: creator.token })
     expect(withDefault.status).toBe(403)
-    expect(withDefault.json.errors[0].message).toBe('You can only put this document in a scope where you hold "posts:create".')
+    expect(withDefault.json.errors[0].message).toBe('You can only put this document in a scope where you hold this capability: "posts:create".')
     await expect(
       app.payload.create({ collection: 'posts', data: { title: 'local' }, overrideAccess: false, user: creator.user }),
     ).rejects.toThrow()

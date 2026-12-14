@@ -152,7 +152,7 @@ describe('a save that repeats a scope list with one held and one foreign scope',
 
 describe('a save that leaves a document in no scope', () => {
   const refusal = (capability: string) =>
-    `Only somebody who holds "${capability}" everywhere can take this document out of every scope.`
+    `Taking this document out of every scope needs this capability everywhere: "${capability}".`
 
   it('is refused for a holder in a scope, for a list and for a single value', async () => {
     const doc = await memo([A.id])
