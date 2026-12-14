@@ -346,9 +346,17 @@ export type QueryGuard = {
   afterOperation: CollectionAfterOperationHook
   /** Judges the query of an operation. Meant to be the last `beforeOperation` hook of a collection. */
   beforeOperation: CollectionBeforeOperationHook
+  /**
+   * Checks the lists of join fields in a user document that Payload read with access
+   * control switched off (the user of a login, of a refreshed token, of an
+   * authentication strategy), as that user. The document is changed in place.
+   */
+  checkUser: (req: PayloadRequest, slug: string, user: Record<string, unknown>) => Promise<void>
 }
 
 export type QueryGuardOptions = {
+  /** Called with the request of every operation, before anything is judged. */
+  beforeJudging?: (req: PayloadRequest) => void
   /**
    * Asked when the `sort` of a query is refused: whether the query may be answered
    * without that sort instead. The plugin says yes for the order of a list that the
@@ -592,6 +600,9 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       sort?: unknown
       where?: unknown
     }
+    if (req) {
+      options.beforeJudging?.(req)
+    }
     if (query.overrideAccess || !req) {
       return args
     }
@@ -739,6 +750,25 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
   }
 
   /**
+   * The order to read the list of a join in: the one that was asked for, or the one
+   * of the field. The SQL adapters cannot put documents in the order of a field
+   * behind a join field: such a read fails or gives no documents. A list asked in
+   * such an order is read in the order of the collection, which is also the order
+   * Payload gives it in a read of drafts.
+   */
+  const joinSort = (context: Context, join: JoinEntry, query: Record<string, unknown>): string | string[] | undefined => {
+    const asked = (query.sort ?? join.field.defaultSort) as string | string[] | undefined
+    const behindJoin =
+      context.req.payload.db.name !== 'mongoose' &&
+      sortKeys(asked ?? []).some((key) =>
+        ([] as string[])
+          .concat(join.field.collection)
+          .some((slug) => chainsOf(context, slug, key.path).some((chain) => chain.fields.some((passed) => passed.type === 'join'))),
+      )
+    return behindJoin ? undefined : asked
+  }
+
+  /**
    * Reads the list of one join field of one document, with the read access of the
    * joined collections as a condition of the read. The result has the form Payload
    * gives a join: ids, or `{ relationTo, value }` for a join over several collections.
@@ -748,24 +778,13 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
     parent: { id: ID; slug: string },
     join: JoinEntry,
     query: Record<string, unknown>,
+    draft: boolean,
   ): Promise<JoinValue> => {
     const { field } = join
     const several = Array.isArray(field.collection)
     const limit = typeof query.limit === 'number' ? query.limit : (field.defaultLimit ?? 10)
     const page = typeof query.page === 'number' && query.page > 0 ? query.page : 1
-    const asked = (query.sort ?? field.defaultSort) as string | string[] | undefined
-    // The SQL adapters cannot put documents in the order of a field behind a join
-    // field: such a read fails or gives no documents. A list asked in such an order
-    // is read in the order of the collection, which is also the order Payload gives
-    // it in a read of drafts.
-    const behindJoin =
-      context.req.payload.db.name !== 'mongoose' &&
-      sortKeys(asked ?? []).some((key) =>
-        ([] as string[])
-          .concat(field.collection)
-          .some((slug) => chainsOf(context, slug, key.path).some((chain) => chain.fields.some((passed) => passed.type === 'join'))),
-      )
-    const sort = behindJoin ? undefined : asked
+    const sort = joinSort(context, join, query)
     const pointsHere = Array.isArray(field.targetField?.relationTo)
       ? { [field.on]: { equals: { relationTo: parent.slug, value: parent.id } } }
       : { [field.on]: { equals: parent.id } }
@@ -782,7 +801,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
         slug,
         ...(await readAll(context.req, {
           collection: slug,
-          draft: true,
+          draft,
           // A join over several collections is put in order here, so each collection
           // gives everything up to the end of the page that was asked for.
           ...(several ? { limit: limit === 0 ? 0 : limit * page + 1 } : { limit, page }),
@@ -805,6 +824,108 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
   }
 
   /**
+   * The most documents one read fetches for the lists of one join field of all the
+   * documents of a result. Beyond it the lists are read one document at a time, each
+   * with its own limit.
+   */
+  const MAX_JOINED = 2000
+
+  /** The ids of the documents that a field of a joined document points at, as texts. */
+  const pointedAt = (doc: unknown, path: string, slug: string): string[] => {
+    const idsOf = (value: unknown): string[] => {
+      if (Array.isArray(value)) {
+        return value.flatMap(idsOf)
+      }
+      if (isPlainObject(value)) {
+        if (typeof value.relationTo === 'string' && 'value' in value) {
+          return value.relationTo === slug ? idsOf(value.value) : []
+        }
+        // A document, or the values of a localized field by locale.
+        return 'id' in value ? idsOf(value.id) : Object.values(value).flatMap(idsOf)
+      }
+      return typeof value === 'string' || typeof value === 'number' ? [String(value)] : []
+    }
+    let values: unknown[] = [doc]
+    for (const segment of path.split('.')) {
+      values = values.flatMap((value) => (Array.isArray(value) ? value : [value])).flatMap((value) => (isPlainObject(value) ? [value[segment]] : []))
+    }
+    return [...new Set(values.flatMap(idsOf))]
+  }
+
+  /**
+   * Reads the lists of one join field for all documents of a result at once: one read
+   * per joined collection finds the documents that point at any of them, in the order
+   * that was asked for, and each document's list, page and count are cut from that.
+   * Gives nothing when there are more joined documents than `MAX_JOINED`, or when a
+   * joined document cannot be placed, and the lists are then read one by one.
+   */
+  const readJoins = async (
+    context: Context,
+    parents: { ids: ID[]; slug: string },
+    join: JoinEntry,
+    query: Record<string, unknown>,
+    draft: boolean,
+  ): Promise<Map<string, JoinValue> | undefined> => {
+    const { field } = join
+    const several = Array.isArray(field.collection)
+    const limit = typeof query.limit === 'number' ? query.limit : (field.defaultLimit ?? 10)
+    const page = typeof query.page === 'number' && query.page > 0 ? query.page : 1
+    const sort = joinSort(context, join, query)
+    const pointHere = Array.isArray(field.targetField?.relationTo)
+      ? { or: parents.ids.map((id) => ({ [field.on]: { equals: { relationTo: parents.slug, value: id } } })) }
+      : { [field.on]: { in: parents.ids } }
+    const rows: Array<{ doc: { id: ID } & Record<string, unknown>; slug: string }> = []
+    for (const slug of ([] as string[]).concat(field.collection)) {
+      const access = await readAccess(context, slug)
+      if (access !== true && !isPlainObject(access)) {
+        continue
+      }
+      const where = { and: structuredClone([pointHere, query.where, field.where, access === true ? undefined : access].filter(isPlainObject)) }
+      const found = await readAll(context.req, {
+        collection: slug,
+        draft,
+        limit: MAX_JOINED + 1,
+        pagination: false,
+        // The field that points back is all that is needed of a document, unless the
+        // documents of several collections are put in order here.
+        ...(several || field.on.includes('.') ? {} : { select: { [field.on]: true } }),
+        sort,
+        where,
+      })
+      if (found.docs.length > MAX_JOINED) {
+        return undefined
+      }
+      rows.push(...found.docs.map((doc) => ({ doc, slug })))
+    }
+    if (several) {
+      const order = compareBy(sort ?? '-createdAt')
+      rows.sort((first, second) => order(first.doc, second.doc))
+    }
+    const wanted = new Set(parents.ids.map(String))
+    const byParent = new Map<string, typeof rows>()
+    for (const row of rows) {
+      const pointed = pointedAt(row.doc, field.on, parents.slug).filter((id) => wanted.has(id))
+      if (pointed.length === 0) {
+        return undefined
+      }
+      for (const id of pointed) {
+        byParent.set(id, [...(byParent.get(id) ?? []), row])
+      }
+    }
+    const lists = new Map<string, JoinValue>()
+    for (const id of wanted) {
+      const all = byParent.get(id) ?? []
+      const end = limit === 0 ? all.length : limit * page
+      lists.set(id, {
+        docs: all.slice(limit === 0 ? 0 : end - limit, end).map((row) => (several ? { relationTo: row.slug, value: row.doc.id } : row.doc.id)),
+        hasNextPage: all.length > end,
+        ...(query.count === true ? { totalDocs: all.length } : {}),
+      })
+    }
+    return lists
+  }
+
+  /**
    * Checks the lists of join fields in what `find` and `findByID` return, for a user
    * who does not read all of a joined collection. Payload asks the read access of the
    * joined collection as a condition of the join, and this hook does not rely on that:
@@ -819,26 +940,30 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
    * Documents inside the result (a related document at `depth` 1 or more) are read by
    * their own `find`, which runs this hook for them.
    */
-  const afterOperation: CollectionAfterOperationHook = async ({ args, collection, operation, req, result }) => {
-    if ((operation !== 'find' && operation !== 'findByID') || !isPlainObject(result) || !req) {
-      return result
-    }
-    const query = args as { currentDepth?: number; depth?: number; draft?: boolean; joins?: unknown; overrideAccess?: boolean }
-    const config = collection as unknown as {
-      joins?: Record<string, JoinEntry[]>
-      polymorphicJoins?: JoinEntry[]
-      slug: string
-      versions?: { drafts?: unknown }
-    }
+  type JoinConfig = {
+    joins?: Record<string, JoinEntry[]>
+    polymorphicJoins?: JoinEntry[]
+    slug: string
+    versions?: { drafts?: unknown }
+  }
+  type ListQuery = { currentDepth?: number; depth?: number; draft?: boolean; joins?: unknown }
+
+  /** Whether an entry of a join's list is a document, not an id: what Payload puts there at `depth` 1 or more. */
+  const holdsDocument = (entry: unknown): boolean =>
+    isPlainObject(entry) && (typeof entry.relationTo === 'string' && 'value' in entry ? isPlainObject(entry.value) : true)
+
+  /**
+   * Checks the lists of join fields in documents of one collection, in place.
+   *
+   * `unchecked` says that Payload read the documents with access control switched off,
+   * as it reads the user of a request. Nothing in their lists was asked of the user's
+   * access then: a page of such a list is filled with documents the user cannot read.
+   * So each list is read again, as the lists of drafts are, and a document in a list
+   * (not an id) is replaced by that document as the user reads it.
+   */
+  const checkLists = async (req: PayloadRequest, config: JoinConfig, docs: unknown[], query: ListQuery, unchecked: boolean): Promise<void> => {
     const joins = [...Object.values(config.joins ?? {}).flat(), ...(config.polymorphicJoins ?? [])]
-    if (query.overrideAccess || joins.length === 0) {
-      return result
-    }
-    const docs = (operation === 'find' ? result.docs : [result]) as unknown[]
-    if (!Array.isArray(docs)) {
-      return result
-    }
-    // The lists that are in the result: a read can leave them out (`joins: false`,
+    // The lists that are in the documents: a read can leave them out (`joins: false`,
     // `select`), and GraphQL reads a join by a query of its own.
     const present = docs.flatMap((doc) =>
       joins.flatMap((join) => {
@@ -847,7 +972,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       }),
     )
     if (present.length === 0) {
-      return result
+      return
     }
     const context = contextOf(req, false)
     /** Whether the user reads all of every collection a join lists, in which case the list stands as it is. */
@@ -861,7 +986,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
         readsAll.set(join, all)
       }
     }
-    const fromVersions = query.draft === true && Boolean(config.versions?.drafts)
+    const fromVersions = !unchecked && query.draft === true && Boolean(config.versions?.drafts)
     const asked = (isPlainObject(query.joins) && judgedJoins.get(query.joins)) || {}
     const depth = typeof query.depth === 'number' ? query.depth : req.payload.config.defaultDepth
     const currentDepth = query.currentDepth ?? 1
@@ -869,22 +994,41 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
     // the one that fetches the documents to show for them, where the depth of the
     // request asks for documents.
     const populate = fromVersions && currentDepth <= depth
+    /** Whether a list stands as Payload made it: the user reads all of the joined collection, and no entry was read without the user's access to its fields. */
+    const stands = (join: JoinEntry, value: JoinValue): boolean => Boolean(readsAll.get(join)) && !(unchecked && value.docs.some(holdsDocument))
+    // The lists to read again, for all documents at once where that can be done.
+    const again = new Map<JoinEntry, Map<string, JoinValue> | undefined>()
+    if (fromVersions || unchecked) {
+      for (const { join, value } of present) {
+        if (!stands(join, value) && !again.has(join)) {
+          const parents = present.flatMap((entry) =>
+            entry.join === join && isPlainObject(entry.doc) && (typeof entry.doc.id === 'string' || typeof entry.doc.id === 'number') ? [entry.doc.id] : [],
+          )
+          const own = asked[join.joinPath]
+          again.set(join, await readJoins(context, { ids: parents, slug: config.slug }, join, isPlainObject(own) ? own : {}, fromVersions))
+        }
+      }
+    }
     // The lists to check, with the collection of a join over one collection, and
     // the ids in them by collection.
-    const lists: Array<{ slug?: string; value: JoinValue }> = []
+    const lists: Array<{ documents: boolean; slug?: string; value: JoinValue }> = []
     const ids = new Map<string, Map<string, ID>>()
     for (const { doc, join, value } of present) {
-      if (readsAll.get(join)) {
+      if (stands(join, value)) {
         continue
       }
-      if (fromVersions && isPlainObject(doc) && (typeof doc.id === 'string' || typeof doc.id === 'number')) {
+      // Whether the list held documents, which the user then gets as it reads them.
+      const documents = unchecked && value.docs.some(holdsDocument)
+      if ((fromVersions || unchecked) && isPlainObject(doc) && (typeof doc.id === 'string' || typeof doc.id === 'number')) {
         const own = asked[join.joinPath]
-        const read = await readJoin(context, { id: doc.id, slug: config.slug }, join, isPlainObject(own) ? own : {})
+        const read =
+          again.get(join)?.get(String(doc.id)) ??
+          (await readJoin(context, { id: doc.id, slug: config.slug }, join, isPlainObject(own) ? own : {}, fromVersions))
         delete value.totalDocs
         Object.assign(value, read)
       }
       const slug = typeof join.field.collection === 'string' ? join.field.collection : undefined
-      lists.push({ slug, value })
+      lists.push({ documents, slug, value })
       for (const entry of value.docs) {
         const known = entryOf(entry, slug)
         if (known && req.payload.collections[known.slug] && canBeID(req, known.slug, known.id)) {
@@ -906,11 +1050,11 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
         req,
         trash: true,
         where: { id: { in: [...wanted.values()] } },
-        ...(populate ? { currentDepth: currentDepth + 1, depth } : { depth: 0, joins: false, select: {} }),
+        ...(populate ? { currentDepth: currentDepth + 1, depth } : { depth: 0, joins: false, ...(lists.some((list) => list.documents) ? {} : { select: {} }) }),
       } as never)) as unknown as { docs: Array<{ id: ID }> }
       readable.set(slug, new Map(found.docs.map((doc) => [String(doc.id), doc])))
     }
-    for (const { slug, value } of lists) {
+    for (const { documents, slug, value } of lists) {
       const kept: unknown[] = []
       for (const entry of value.docs) {
         const known = entryOf(entry, slug)
@@ -918,7 +1062,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
         if (!known || doc === undefined) {
           continue
         }
-        if (populate) {
+        if (populate || documents) {
           kept.push(slug === undefined ? { relationTo: known.slug, value: doc } : doc)
         } else {
           kept.push(entry)
@@ -929,10 +1073,61 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       }
       value.docs = kept
     }
+  }
+
+  const checkUser: QueryGuard['checkUser'] = async (req, slug, user) => {
+    const config = req.payload.collections[slug]?.config as JoinConfig | undefined
+    if (!config) {
+      return
+    }
+    // The checks ask the access of the request's user. A strategy has not set it yet.
+    // A login and a refresh have, and that one is used: the user in their answer has
+    // lost the fields it may not read of itself, which the access may go by.
+    const before = req.user
+    if (!before || String(before.id) !== String(user.id)) {
+      req.user = user as PayloadRequest['user']
+    }
+    // Newer Payload versions write the `depth` of a Local API call into the query of
+    // the request it is given. A strategy runs before the request is answered, so
+    // the `depth` the client asked for is put back.
+    const query = req.query as Record<string, unknown> | undefined
+    const asked = query && 'depth' in query ? { depth: query.depth } : undefined
+    try {
+      await checkLists(req, config, [user], {}, true)
+    } finally {
+      req.user = before
+      if (query) {
+        delete query.depth
+        Object.assign(query, asked)
+      }
+    }
+  }
+
+  const afterOperation: CollectionAfterOperationHook = async ({ args, collection, operation, req, result }) => {
+    if (!isPlainObject(result) || !req) {
+      return result
+    }
+    const config = collection as unknown as JoinConfig
+    // Payload reads the user of a login and of a refreshed token from the database
+    // without access control, join lists included.
+    if (operation === 'login' || operation === 'refresh') {
+      if (isPlainObject(result.user)) {
+        await checkUser(req, config.slug, result.user)
+      }
+      return result
+    }
+    const query = args as { overrideAccess?: boolean } & ListQuery
+    if ((operation !== 'find' && operation !== 'findByID') || query.overrideAccess) {
+      return result
+    }
+    const docs = (operation === 'find' ? result.docs : [result]) as unknown[]
+    if (Array.isArray(docs)) {
+      await checkLists(req, config, docs, query, false)
+    }
     return result
   }
 
-  return { afterOperation, beforeOperation }
+  return { afterOperation, beforeOperation, checkUser }
 }
 
 /** The join field at a path through groups and tabs of a collection, if there is one. */

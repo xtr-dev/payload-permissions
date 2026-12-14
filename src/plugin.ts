@@ -11,8 +11,10 @@ import type {
   Where,
 } from 'payload'
 
-import * as payloadPackage from 'payload'
-import { APIError } from 'payload'
+import { existsSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { APIError, createLocalReq } from 'payload'
 
 import type { PermissionMessages } from './messages.js'
 import type { Effective, GrantResolver, Permissions } from './permissions.js'
@@ -1897,6 +1899,7 @@ export const permissionsPlugin =
       payload.authStrategies = (payload.authStrategies ?? []).map((strategy) => ({
         ...strategy,
         authenticate: async (args) => {
+          ensureGuarded(args.payload)
           const result = await strategy.authenticate(args)
           const user = result?.user as null | Record<string, unknown> | undefined
           if (
@@ -1909,6 +1912,14 @@ export const permissionsPlugin =
             // checks of the request reuse what is computed here.
             const { req } = args as { req?: PayloadRequest }
             user[fields.effective] = await perms.snapshot({ payload: args.payload, req, user })
+          }
+          // Payload reads the user of a request with access control switched off, and
+          // the lists of its join fields with it. This user is what `payload.auth`
+          // returns and what the admin panel sends to the browser, so the lists are
+          // checked here, as the user.
+          if (user && typeof user.collection === 'string') {
+            const { req } = args as { req?: PayloadRequest }
+            await guard.checkUser(req ?? (await createLocalReq({ user: user as never }, args.payload)), user.collection, user)
           }
           return result
         },
@@ -1952,7 +1963,15 @@ export const permissionsPlugin =
       })
       const preference = found.docs[0] as { id: number | string; value?: unknown } | undefined
       const value = preference?.value as ({ sort?: unknown } & Record<string, unknown>) | null | undefined
-      if (!preference || typeof value !== 'object' || value === null || JSON.stringify(value.sort) !== JSON.stringify(sort)) {
+      // REST hands a sort over as a list and the admin panel stores it as one text.
+      const written = (order: unknown): string =>
+        ([] as unknown[])
+          .concat(order ?? [])
+          .flatMap((entry) => (typeof entry === 'string' ? entry.split(',') : [JSON.stringify(entry)]))
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+          .join(',')
+      if (!preference || typeof value !== 'object' || value === null || written(value.sort) === '' || written(value.sort) !== written(sort)) {
         return false
       }
       const { sort: _refused, ...rest } = value
@@ -1968,7 +1987,7 @@ export const permissionsPlugin =
       return true
     }
 
-    const guard = queryGuard({ forgetSort: forgetStoredSort })
+    const guard = queryGuard({ beforeJudging: (req) => ensureGuarded(req.payload), forgetSort: forgetStoredSort })
 
     /**
      * Payload keeps a lock per document that somebody has open in the admin panel, in
@@ -2062,6 +2081,9 @@ export const permissionsPlugin =
       }
     }
 
+    // How `ensureGuarded` finds these steps from a config that holds this hook.
+    Object.assign(guard.beforeOperation, { [GUARD_BUILT]: guardBuiltCollections })
+
     return {
       ...incoming,
       collections: collections.map((collection) => ({
@@ -2073,10 +2095,14 @@ export const permissionsPlugin =
         },
       })),
       endpoints,
+      hooks: {
+        ...incoming.hooks,
+        afterHotReload: [...((incoming.hooks as { afterHotReload?: unknown[] } | undefined)?.afterHotReload ?? []), ({ payload }: { payload: Payload }) => ensureGuarded(payload)],
+      } as Config['hooks'],
       onInit: async (payload) => {
-        await requireSupportedPayload()
+        requireSupportedPayload()
         snapshotOnAuthentication(payload)
-        guardBuiltCollections(payload)
+        ensureGuarded(payload)
         // The roles first: the host's own onInit may create users, who need them.
         await syncSystemRoles(payload)
         await incoming.onInit?.(payload)
@@ -2084,20 +2110,73 @@ export const permissionsPlugin =
     }
   }
 
+const GUARD_BUILT = Symbol('payload-permissions.guardBuiltCollections')
+const guardedConfigs = new WeakSet<object>()
+
+/**
+ * Takes the steps of `guardBuiltCollections` once for every config a Payload instance
+ * turns out to hold. Payload's hot reload in development puts a config that was built
+ * again in place of the one `onInit` saw, and does not call `onInit` again, so the
+ * steps would be missing from the new config. They are taken after a hot reload where
+ * Payload has a hook for that, and otherwise at the next request or operation.
+ *
+ * A config that was built again comes from another call of the plugin than the one
+ * that wrapped the authentication strategies, which Payload keeps over a reload. So
+ * the steps are looked up in the config itself: the plugin's hook on queries carries
+ * those of the call that made it.
+ */
+const ensureGuarded = (payload: Payload): void => {
+  if (guardedConfigs.has(payload.config)) {
+    return
+  }
+  guardedConfigs.add(payload.config)
+  for (const collection of payload.config.collections) {
+    for (const hook of collection.hooks?.beforeOperation ?? []) {
+      const steps = (hook as { [GUARD_BUILT]?: (payload: Payload) => void })[GUARD_BUILT]
+      if (steps) {
+        steps(payload)
+        return
+      }
+    }
+  }
+}
+
 /** The oldest Payload version the plugin's hooks are written for. */
 const MIN_PAYLOAD = [3, 67, 0] as const
+
+/**
+ * The version of the Payload that is running: the package that `payload` resolves to
+ * from this file, which is the one whose hooks call the plugin. The folder the
+ * application was started in can hold another copy, in a monorepo for one. Nothing
+ * where the package cannot be found or read (a bundle without `node_modules`).
+ */
+const runningPayloadVersion = (): string | undefined => {
+  try {
+    let folder = dirname(createRequire(import.meta.url).resolve('payload'))
+    for (let steps = 0; steps < 6; steps++) {
+      const file = join(folder, 'package.json')
+      if (existsSync(file)) {
+        const found = JSON.parse(readFileSync(file, 'utf8')) as { name?: string; version?: string }
+        if (found.name === 'payload') {
+          return found.version
+        }
+      }
+      folder = dirname(folder)
+    }
+  } catch {
+    // Not resolvable here: the check is left out.
+  }
+  return undefined
+}
 
 /**
  * Stops Payload from starting on a version older than the plugin supports. A package
  * manager only warns about the peer range, and on an older Payload some queries do not
  * run the hooks of this plugin at all, so its checks would be missing without a sign.
- * Where the installed version cannot be read (a bundle without `node_modules`), the
- * check is left out.
+ * Where the running version cannot be read, the check is left out.
  */
-const requireSupportedPayload = async (): Promise<void> => {
-  const read = (payloadPackage as { getDependencies?: typeof payloadPackage.getDependencies }).getDependencies
-  const found = read ? await read(process.cwd(), ['payload']).catch(() => undefined) : undefined
-  const version = found?.resolved.get('payload')?.version
+const requireSupportedPayload = (): void => {
+  const version = runningPayloadVersion()
   const parts = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '')?.slice(1).map(Number)
   if (!version || !parts) {
     return
