@@ -11,6 +11,7 @@ import type {
   Where,
 } from 'payload'
 
+import * as payloadPackage from 'payload'
 import { APIError } from 'payload'
 
 import type { PermissionMessages } from './messages.js'
@@ -468,7 +469,35 @@ export const permissionsPlugin =
      * back. So anything that is not a date or `null` is refused here, before a hook
      * can judge the write as something it is not.
      */
-    const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
+    const ISO_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/
+
+    /**
+     * The time a text names, if it is a whole date and time that exists: a day of the
+     * month that the month has, an hour up to 23, a year from 0001 and an offset no
+     * time zone exceeds (14 hours). JavaScript reads 30 February as 1 March and
+     * 24:00:00 as the next day, and PostgreSQL refuses both with an error, as it
+     * does the year 0000.
+     */
+    const timeOf = (text: string): number => {
+      const parts = ISO_DATE_TIME.exec(text)
+      if (!parts) {
+        return Number.NaN
+      }
+      const [year, month, day, hour, minute, second, offsetHours = 0, offsetMinutes = 0] = parts.slice(1).map((part) => Number(part ?? 0))
+      const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+      const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+      const exists =
+        year >= 1 &&
+        days !== undefined &&
+        day >= 1 &&
+        day <= days &&
+        hour <= 23 &&
+        minute <= 59 &&
+        second <= 59 &&
+        offsetMinutes <= 59 &&
+        offsetHours * 60 + offsetMinutes <= 14 * 60
+      return exists ? Date.parse(text) : Number.NaN
+    }
 
     const trashChange = (
       data: Record<string, unknown> | undefined,
@@ -488,8 +517,8 @@ export const permissionsPlugin =
       const time =
         value instanceof Date
           ? value.getTime()
-          : typeof value === 'string' && ISO_DATE_TIME.test(value)
-            ? Date.parse(value)
+          : typeof value === 'string'
+            ? timeOf(value)
             : Number.NaN
       if (Number.isNaN(time)) {
         throw invalid(messages.invalidDeletedAt({ req }))
@@ -1894,7 +1923,52 @@ export const permissionsPlugin =
       ...perms.collections.keys(),
     ])
 
-    const guardQueries = queryGuard()
+    /**
+     * The admin panel keeps the order of a list as a preference of the user, and reads
+     * the list in that order on every visit. An order the user may not ask for (typed
+     * into the address by hand, or kept from a time when they could read the field)
+     * would leave the list empty on every visit, with no column heading to choose
+     * another order by. So when a refused `sort` is the one stored for the user and
+     * the collection, it is taken out of the preference, and the query is answered
+     * in the order of the collection.
+     */
+    const forgetStoredSort = async (req: PayloadRequest, slug: string, sort: unknown): Promise<boolean> => {
+      if (!req.user) {
+        return false
+      }
+      const found = await req.payload.find({
+        collection: 'payload-preferences',
+        depth: 0,
+        limit: 1,
+        overrideAccess: true,
+        pagination: false,
+        where: {
+          and: [
+            { key: { equals: `collection-${slug}` } },
+            { 'user.relationTo': { equals: req.user.collection } },
+            { 'user.value': { equals: req.user.id } },
+          ],
+        },
+      })
+      const preference = found.docs[0] as { id: number | string; value?: unknown } | undefined
+      const value = preference?.value as ({ sort?: unknown } & Record<string, unknown>) | null | undefined
+      if (!preference || typeof value !== 'object' || value === null || JSON.stringify(value.sort) !== JSON.stringify(sort)) {
+        return false
+      }
+      const { sort: _refused, ...rest } = value
+      await req.payload.update({
+        id: preference.id,
+        collection: 'payload-preferences',
+        // The collection fills in its `user` field from the user of the write.
+        data: { value: rest },
+        depth: 0,
+        overrideAccess: true,
+        user: req.user,
+      })
+      return true
+    }
+
+    const guard = queryGuard({ forgetSort: forgetStoredSort })
 
     /**
      * Payload keeps a lock per document that somebody has open in the admin panel, in
@@ -1966,10 +2040,13 @@ export const permissionsPlugin =
      */
     const guardBuiltCollections = (payload: Payload): void => {
       for (const collection of payload.config.collections) {
-        const hooks = collection.hooks as { beforeOperation?: unknown[] }
-        hooks.beforeOperation ??= []
-        if (!hooks.beforeOperation.includes(guardQueries)) {
-          hooks.beforeOperation.push(guardQueries)
+        const hooks = collection.hooks as { afterOperation?: unknown[]; beforeOperation?: unknown[] }
+        // The check on queries goes last, behind the hooks of plugins that are listed
+        // after this one: a hook that ran after it could write a query nobody judges.
+        hooks.beforeOperation = [...(hooks.beforeOperation ?? []).filter((hook) => hook !== guard.beforeOperation), guard.beforeOperation]
+        hooks.afterOperation ??= []
+        if (!hooks.afterOperation.includes(guard.afterOperation)) {
+          hooks.afterOperation.push(guard.afterOperation)
         }
         if (collection.slug === 'payload-locked-documents') {
           const document = collection.fields.find((field) => 'name' in field && field.name === 'document') as
@@ -1991,11 +2068,13 @@ export const permissionsPlugin =
         ...collection,
         hooks: {
           ...collection.hooks,
-          beforeOperation: [...(collection.hooks?.beforeOperation ?? []), guardQueries],
+          afterOperation: [...(collection.hooks?.afterOperation ?? []), guard.afterOperation],
+          beforeOperation: [...(collection.hooks?.beforeOperation ?? []), guard.beforeOperation],
         },
       })),
       endpoints,
       onInit: async (payload) => {
+        await requireSupportedPayload()
         snapshotOnAuthentication(payload)
         guardBuiltCollections(payload)
         // The roles first: the host's own onInit may create users, who need them.
@@ -2004,6 +2083,36 @@ export const permissionsPlugin =
       },
     }
   }
+
+/** The oldest Payload version the plugin's hooks are written for. */
+const MIN_PAYLOAD = [3, 67, 0] as const
+
+/**
+ * Stops Payload from starting on a version older than the plugin supports. A package
+ * manager only warns about the peer range, and on an older Payload some queries do not
+ * run the hooks of this plugin at all, so its checks would be missing without a sign.
+ * Where the installed version cannot be read (a bundle without `node_modules`), the
+ * check is left out.
+ */
+const requireSupportedPayload = async (): Promise<void> => {
+  const read = (payloadPackage as { getDependencies?: typeof payloadPackage.getDependencies }).getDependencies
+  const found = read ? await read(process.cwd(), ['payload']).catch(() => undefined) : undefined
+  const version = found?.resolved.get('payload')?.version
+  const parts = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '')?.slice(1).map(Number)
+  if (!version || !parts) {
+    return
+  }
+  for (const [index, least] of MIN_PAYLOAD.entries()) {
+    if (parts[index] > least) {
+      return
+    }
+    if (parts[index] < least) {
+      throw new Error(
+        `@xtr-dev/payload-permissions needs Payload ${MIN_PAYLOAD.join('.')} or newer, and this project has Payload ${version}. On older versions some queries do not run the plugin's checks. Update payload and the @payloadcms packages.`,
+      )
+    }
+  }
+}
 
 /**
  * Copies a field list deeply enough that adding a hook to one field does not change the

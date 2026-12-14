@@ -1,10 +1,11 @@
 import type { CollectionConfig, Field } from 'payload'
 
+import { handleEndpoints } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { Actor, TestApp } from './helpers/app.js'
 
-import { createActor, grant, graphql, message, rest, startApp } from './helpers/app.js'
+import { createActor, grant, graphql, message, rest, routeRequestsTo, startApp } from './helpers/app.js'
 
 type ID = number | string
 type Doc = { id: ID } & Record<string, any>
@@ -43,7 +44,11 @@ beforeAll(async () => {
         if (collection.slug === 'posts') {
           // A join over two collections: what refers to a post.
           const mentions: Field = { name: 'mentions', type: 'join', collection: ['comments', 'digests'], on: 'post' }
-          return { ...collection, fields: [...collection.fields, mentions] }
+          // A relationship to the collection itself, and a field whose values the SQL
+          // adapters keep in a table of their own.
+          const parent: Field = { name: 'parent', type: 'relationship', relationTo: 'posts' }
+          const labels: Field = { name: 'labels', type: 'text', hasMany: true }
+          return { ...collection, fields: [...collection.fields, mentions, parent, labels] }
         }
         if (collection.slug === 'comments') {
           return {
@@ -76,8 +81,8 @@ beforeAll(async () => {
   const create = (collection: string, data: object) => app.payload.create({ collection, data } as never) as Promise<Doc>
   teamA = await create('teams', { name: 'A', budget: 100 })
   teamB = await create('teams', { name: 'B', budget: 900 })
-  const alpha = await create('posts', { internalNotes: 'alpha-notes', team: teamA.id, title: 'alpha visible' })
-  const zebra = await create('posts', { internalNotes: 'zebra-notes', team: teamB.id, title: 'zebra secret' })
+  const zebra = await create('posts', { internalNotes: 'zebra-notes', labels: ['kiwi'], team: teamB.id, title: 'zebra secret' })
+  const alpha = await create('posts', { internalNotes: 'alpha-notes', parent: zebra.id, team: teamA.id, title: 'alpha visible' })
   const mango = await create('posts', { team: teamB.id, title: 'mango secret' })
   await create('comments', { post: alpha.id, text: 'on-alpha' })
   await create('comments', { post: zebra.id, text: 'on-zebra' })
@@ -145,34 +150,55 @@ describe('sorting by a field the user may not read', () => {
 })
 
 describe('filtering by a field of a related document', () => {
-  it('matches only through related documents the user reads', async () => {
-    const cases: Array<[string, string[]]> = [
-      ['where[post.title][like]=zebra', []],
-      ['where[post.title][like]=secret', []],
-      ['where[post.title][like]=alpha', ['on-alpha']],
-      ['where[post.title][like]=nothing-like-this', []],
-      [`where[post.team][equals]=${teamB.id}`, []],
-      ['where[or][0][post.title][like]=zebra&where[or][1][post.title][like]=mango', []],
-      ['where[and][0][post.title][like]=secret&where[and][1][text][like]=on-', []],
+  it('is refused for a user who does not read all of the related collection', async () => {
+    const queries = [
+      'where[post.title][like]=zebra',
+      'where[post.title][like]=alpha',
+      'where[post.title][like]=nothing-like-this',
+      `where[post.team][equals]=${teamB.id}`,
+      'where[or][0][post.title][like]=zebra&where[or][1][post.title][like]=mango',
+      'where[and][0][post.title][like]=secret&where[and][1][text][like]=on-',
     ]
-    for (const [query, expected] of cases) {
-      const list = await get(`/comments?${query}`, reader)
-      expect(list.status, query).toBe(200)
-      expect(texts(list), query).toEqual(expected)
-      const count = await get(`/comments/count?${query}`, reader)
-      expect(count.json.totalDocs, query).toBe(expected.length)
+    for (const query of queries) {
+      unqueryable(await get(`/comments?${query}`, reader), query)
+      unqueryable(await get(`/comments/count?${query}`, reader), `count ${query}`)
     }
     const gql = await graphql(app, '{ Comments(where: { post__title: { like: "zebra" } }) { docs { text } } }', reader.token)
+    // The GraphQL schema has no filter through a relationship to offer.
+    expect(gql.errors).toBeDefined()
     expect(gql.data?.Comments?.docs ?? []).toEqual([])
-    const local = await app.payload.find({
-      collection: 'comments',
-      overrideAccess: false,
-      user: reader.user,
-      where: { 'post.title': { like: 'zebra' } },
-    })
-    expect(local.docs).toEqual([])
-    const versions = await get('/comments/versions?where[version.post.title][like]=zebra', reader)
-    expect(versions.json?.docs ?? []).toEqual([])
+    await expect(
+      app.payload.find({ collection: 'comments', overrideAccess: false, user: reader.user, where: { 'post.title': { like: 'zebra' } } }),
+    ).rejects.toThrow(/cannot be queried/)
+    unqueryable(await get('/comments/versions?where[version.post.title][like]=zebra', reader), 'versions')
+  })
+
+  it('can be asked in two reads: the related documents first, then by their ids', async () => {
+    const posts = await get('/posts?depth=0&where[title][like]=visible', reader)
+    const found = (posts.json.docs as Doc[]).map((post) => post.id)
+    expect(found).toHaveLength(1)
+    expect(texts(await get(`/comments?where[post][in]=${found.join(',')}`, reader))).toEqual(['on-alpha'])
+    expect(texts(await get(`/comments?where[post][equals]=${found[0]}`, reader))).toEqual(['on-alpha'])
+    // A post the reader cannot read is not found by the first read.
+    expect((await get('/posts?depth=0&where[title][like]=zebra', reader)).json.docs).toEqual([])
+  })
+
+  it('is refused through a relationship of a collection to itself, next to a condition on the same field', async () => {
+    // "alpha visible" is the reader's, and its parent "zebra secret" has the label
+    // "kiwi". The SQL adapters answer both conditions from one join of the table
+    // of labels, so the second one would be asked of the parent.
+    for (const query of [
+      'where[or][0][parent.labels][equals]=zzzz&where[or][1][labels][equals]=kiwi',
+      'where[or][0][parent.labels][like]=zzzz&where[or][1][labels][like]=k',
+      'where[or][0][labels][equals]=kiwi&where[or][1][parent__labels][equals]=zzzz',
+      'where[parent.labels][equals]=kiwi',
+      'where[parent.parent.labels][equals]=kiwi',
+    ]) {
+      unqueryable(await get(`/posts?depth=0&${query}`, reader), query)
+    }
+    const own = await get('/posts?depth=0&where[labels][equals]=kiwi', reader)
+    expect(own.status).toBe(200)
+    expect(own.json.docs).toEqual([])
   })
 
   it('does not reach other documents through a bulk update or a bulk delete', async () => {
@@ -272,6 +298,27 @@ describe('locking a document for editing', () => {
       expect(response.status, JSON.stringify(document)).toBeGreaterThanOrEqual(400)
     }
     expect((await app.payload.count({ collection: 'payload-locked-documents' })).totalDocs).toBe(0)
+    // A form with the data in `_payload`, which is how the admin panel sends a write.
+    const byForm = async (document: unknown) => {
+      const form = new FormData()
+      form.set('_payload', JSON.stringify({ document, user: { relationTo: 'users', value: low.id } }))
+      routeRequestsTo(app.payload)
+      const response = await handleEndpoints({
+        config: app.config,
+        request: new Request('http://localhost:3000/api/payload-locked-documents', { body: form, headers: { Authorization: `JWT ${low.token}` }, method: 'POST' }),
+      })
+      return response.status
+    }
+    const listByForm = await byForm([{ relationTo: 'roles', value: role.id }])
+    // Payload 3.67.0 does not read such a form for a collection without uploads: the
+    // create has no data and fails in Payload before any field hook, whatever the
+    // form holds.
+    if (listByForm === 500) {
+      expect(await byForm({ relationTo: 'posts', value: post.id })).toBe(500)
+    } else {
+      expect(listByForm).toBe(403)
+    }
+    expect((await app.payload.count({ collection: 'payload-locked-documents' })).totalDocs).toBe(0)
     const gql = await graphql(
       app,
       `mutation { createPayloadLockedDocument(data: { document: { relationTo: roles, value: ${JSON.stringify(role.id)} }, user: { relationTo: users, value: ${JSON.stringify(low.id)} } }) { id } }`,
@@ -331,7 +378,7 @@ describe('another spelling of the same query', () => {
     expect(texts(await get('/comments?sort=post__title', admin))).toEqual(['on-alpha', 'on-mango', 'on-zebra'])
   })
 
-  it('matches only through related documents the user reads', async () => {
+  it('is refused for a filter through a relationship in every spelling', async () => {
     const spellings = [
       'where[post__title][like]=zebra',
       'where[OR][0][post.title][like]=zebra',
@@ -341,24 +388,25 @@ describe('another spelling of the same query', () => {
       'where[and][0][OR][0][post.title][like]=zebra',
     ]
     for (const query of spellings) {
-      const list = await get(`/comments?${query}`, reader)
-      expect(list.status, query).toBe(200)
-      expect(texts(list), query).toEqual([])
-      expect((await get(`/comments/count?${query}`, reader)).json.totalDocs, query).toBe(0)
+      unqueryable(await get(`/comments?${query}`, reader), query)
+      unqueryable(await get(`/comments/count?${query}`, reader), `count ${query}`)
       expect(texts(await get(`/comments?${query}`, admin)), query).toEqual(['on-zebra'])
       await rest(app, 'PATCH', `/comments?${query}`, { body: { text: 'changed' }, token: reader.token })
       await rest(app, 'DELETE', `/comments?${query}`, { token: reader.token })
       expect((await app.payload.count({ collection: 'comments', where: { text: { equals: 'on-zebra' } } })).totalDocs, query).toBe(1)
     }
     const gql = await graphql(app, '{ Comments(where: { OR: [{ post__title: { like: "zebra" } }] }) { docs { text } } }', reader.token)
+    // The GraphQL schema has no filter through a relationship to offer.
+    expect(gql.errors).toBeDefined()
     expect(gql.data?.Comments?.docs ?? []).toEqual([])
-    const local = await app.payload.find({
-      collection: 'comments',
-      overrideAccess: false,
-      user: reader.user,
-      where: { OR: [{ post__title: { like: 'zebra' } }] } as never,
-    })
-    expect(local.docs).toEqual([])
+    await expect(
+      app.payload.find({
+        collection: 'comments',
+        overrideAccess: false,
+        user: reader.user,
+        where: { OR: [{ post__title: { like: 'zebra' } }] } as never,
+      }),
+    ).rejects.toThrow(/cannot be queried/)
   })
 
   it('is refused on a field the user may not read', async () => {
@@ -443,35 +491,60 @@ describe('a query the guard does not know how to read', () => {
 })
 
 describe('a filter with many conditions through a relationship', () => {
-  it('gets the read constraint of the related collection once', async () => {
-    const or = (length: number) =>
-      Array.from({ length }, (_, index) => `where[or][${index}][post.title][like]=${index === 0 ? 'alpha' : `none${index}`}`).join('&')
-    const list = await get(`/comments?${or(20)}`, reader)
-    expect(list.status).toBe(200)
-    expect(texts(list)).toEqual(['on-alpha'])
-    const hidden = await get(`/comments?${or(20).replace('alpha', 'zebra')}`, reader)
-    expect(texts(hidden)).toEqual([])
+  const or = (length: number, path = 'post.title') =>
+    Array.from({ length }, (_, index) => `where[or][${index}][${path}][like]=${index === 0 ? 'alpha' : `none${index}`}`).join('&')
+
+  it('is answered up to 20 steps into related collections, and refused beyond', async () => {
+    // Every step is a join for the SQL adapters, and SQLite fails beyond 64 tables.
+    const most = await get(`/comments?${or(20)}`, admin)
+    expect(most.status).toBe(200)
+    expect(texts(most)).toEqual(['on-alpha'])
+    unqueryable(await get(`/comments?${or(21)}`, admin), '21 conditions through one relationship')
+    unqueryable(await get(`/comments?${or(200)}`, admin), '200 conditions')
+    expect((await get(`/comments?${or(10, 'post.team.name')}`, admin)).status).toBe(200)
+    unqueryable(await get(`/comments?${or(11, 'post.team.name')}`, admin), '11 conditions through two relationships')
+    // Conditions on the comments themselves take no step.
+    expect((await get(`/comments?${or(60, 'text')}`, admin)).status).toBe(200)
   })
 
-  it('is refused beyond 20 conditions for a user who reads part of the related collection', async () => {
-    const or = (length: number) =>
-      Array.from({ length }, (_, index) => `where[or][${index}][post.title][like]=${index === 0 ? 'alpha' : `none${index}`}`).join('&')
-    unqueryable(await get(`/comments?${or(21)}`, reader), '21 conditions')
-    unqueryable(await get(`/comments?${or(50)}`, reader), '50 conditions')
-    // Somebody who reads all posts needs no constraint, so nothing is counted.
-    const all = await get(`/comments?${or(50)}`, admin)
-    expect(all.status).toBe(200)
-    expect(texts(all)).toEqual(['on-alpha'])
+  it('is refused at the first condition for a user who reads part of the related collection', async () => {
+    unqueryable(await get(`/comments?${or(1)}`, reader), 'one condition')
+    unqueryable(await get(`/comments?${or(20)}`, reader), '20 conditions')
   })
+})
 
-  it('is refused when it would need the constraint more than a few times', async () => {
-    // Each entry of the `or` needs the constraint for itself: the other half of each
-    // entry does not go through the relationship.
-    const mixed = Array.from({ length: 10 }, (_, index) => [
-      `where[or][${index}][or][0][post.title][like]=a${index}`,
-      `where[or][${index}][or][1][text][like]=b${index}`,
-    ]).flat()
-    unqueryable(await get(`/comments?${mixed.join('&')}`, reader), 'ten copies')
-    expect((await get(`/comments?${mixed.join('&')}`, admin)).status).toBe(200)
+describe('the values of one field, read with findDistinct', () => {
+  type Distinct = (args: object) => Promise<{ values: unknown[] }>
+
+  it('are refused for a relationship field of a related document', async ({ skip }) => {
+    const findDistinct = (app.payload as unknown as { findDistinct?: Distinct }).findDistinct?.bind(app.payload)
+    if (!findDistinct) {
+      skip()
+      return
+    }
+    // The MongoDB adapter answers such a path with the stored related documents.
+    for (const field of ['post.team', 'post__team', 'post.parent', 'post.team.id']) {
+      await expect(findDistinct({ collection: 'comments', field, overrideAccess: false, user: admin.user }), field).rejects.toThrow(/cannot be queried/)
+    }
+    const direct = await findDistinct({ collection: 'comments', field: 'post', overrideAccess: false, user: admin.user })
+    expect(direct.values.length).toBeGreaterThan(0)
+    const title = await findDistinct({ collection: 'comments', field: 'post.title', overrideAccess: false, user: admin.user })
+    expect(title.values.length).toBeGreaterThan(0)
+    await expect(findDistinct({ collection: 'comments', field: 'post.title', overrideAccess: false, user: reader.user })).rejects.toThrow(/cannot be queried/)
+  })
+})
+
+describe('the joins parameter of a request', () => {
+  it('is read as Payload reads it when it asks nothing, and refused for a join that does not exist', async () => {
+    // `?joins=false` reaches the operation as five empty queries named "0" to "4".
+    for (const actor of [admin, reader]) {
+      const list = await get('/teams?depth=0&joins=false', actor)
+      expect(list.status).toBe(200)
+      expect(list.json.docs.length).toBeGreaterThan(0)
+    }
+    expect((await get('/teams?depth=0&joins[nothing]=false', reader)).status).toBe(200)
+    expect((await get('/teams?depth=0&joins[posts]=false', reader)).json.docs[0].posts).toBeUndefined()
+    unqueryable(await get('/teams?depth=0&joins[nothing][limit]=1', reader), 'a limit for a join that does not exist')
+    unqueryable(await get('/teams?depth=0&joins[nothing][where][title][like]=a', admin), 'a filter for a join that does not exist')
   })
 })
