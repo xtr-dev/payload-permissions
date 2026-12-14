@@ -532,6 +532,8 @@ A join field lists documents of another collection, and Payload asks the read ac
 
 A user who reads all of the joined collection gets the lists as Payload made them, with no extra read. A list over several collections that the plugin reads again is put in order by the plugin: numbers as numbers, everything else as text.
 
+Payload's SQL adapters cannot sort by a field behind a join field (`joins[children][sort]=stickers.id`, where `stickers` is a join field of the joined collection). A list of documents asked in such an order fails on Postgres and is empty on SQLite, and a join asked in it lists values that are no ids of the joined collection. The check takes those values out without asking the database for them, and the plugin's own read of a list of drafts uses the order of the collection for such a `sort`. MongoDB answers the `sort`, and there the plugin passes it on.
+
 Versions, the results of writes and GraphQL carry no lists from the database adapter. A version has no join fields, a write returns none, and GraphQL reads a join by a `find` of its own on the joined collection, which runs that collection's access and this check.
 
 #### How it is tested

@@ -46,6 +46,7 @@ beforeAll(async () => {
               { name: 'parent', type: 'relationship', relationTo: 'posts' },
               { name: 'children', type: 'join', collection: 'posts', on: 'parent' },
               { name: 'notes', type: 'join', collection: 'notes', on: 'post' },
+              { name: 'stickers', type: 'join', collection: 'stickers', on: 'post' },
             ],
             versions: { drafts: true },
           }
@@ -63,6 +64,17 @@ beforeAll(async () => {
         ],
         // Payload 3.67.0 fails on a draft read with a join into a collection that
         // keeps no versions, on the SQL adapters.
+        versions: { maxPerDoc: 2 },
+      },
+      // Ids of another type than those of posts, in a collection every user reads.
+      {
+        slug: 'stickers',
+        access: { read: ({ req }) => Boolean(req.user) },
+        fields: [
+          { name: 'id', type: 'text' },
+          { name: 'post', type: 'relationship', relationTo: 'posts' },
+          { name: 'rows', type: 'array', fields: [{ name: 'word', type: 'text' }] },
+        ],
         versions: { maxPerDoc: 2 },
       },
       // A join over two collections: `remarks` is readable by everybody who is logged in.
@@ -115,6 +127,9 @@ beforeAll(async () => {
   open.b = (await below('open b', teamA)).id
   open.c = (await below('open c', teamA)).id
   await below('hidden z', teamB, lonely)
+  for (const [index, post] of [hidden.x, open.a, hidden.y, open.b, open.c].entries()) {
+    await create('stickers', { id: `sticker-${index}`, post, rows: [{ word: 'one' }, { word: 'two' }] })
+  }
   notes.h1 = (await create('notes', { post: top.id, public: false, text: 'hidden one' })).id
   notes.p1 = (await create('notes', { post: top.id, public: true, text: 'public one' })).id
   notes.h2 = (await create('notes', { post: top.id, public: false, text: 'hidden two' })).id
@@ -261,6 +276,25 @@ describe('the hook of a plugin that is listed after the permissions plugin', () 
     } finally {
       hooks.splice(hooks.indexOf(late as never), 1)
       warn.mockRestore()
+    }
+  })
+})
+
+describe('a join sorted by a field behind another join', () => {
+  // Payload's SQL adapters cannot sort by a field behind a join field. A join asked in
+  // such an order lists values that are no ids of the joined collection (here the text
+  // ids of stickers among the ids of posts), and a list of documents asked in it fails
+  // or is empty. The check of the list must not ask the database for posts by those
+  // values, and the plugin's own read of a list of drafts must not ask in that order.
+  it.each(['stickers.id', '-stickers.id', 'stickers.rows.word'])('gives the reader what it gives an administrator, without the hidden posts: %s', async (sort) => {
+    for (const draft of ['', '&draft=true']) {
+      const ask = (actor: Actor) => rest(app, 'GET', `/posts?depth=0&where[id][equals]=${top.id}&joins[children][sort]=${sort}${draft}`, { token: actor.token })
+      const [mine, whole] = [await ask(reader), await ask(admin)]
+      expect(mine.status, `${sort}${draft}: ${JSON.stringify(mine.json).slice(0, 300)}`).toBe(200)
+      const readable = Object.values(open).map(String)
+      const [got, wanted] = [idsIn(mine.json.docs[0].children), idsIn(whole.json.docs[0].children).filter((id) => readable.includes(id))]
+      // MongoDB answers such a sort, in an order that differs between a join and a list.
+      expect(app.payload.db.name === 'mongoose' ? strings(got) : got, `${sort}${draft}`).toEqual(app.payload.db.name === 'mongoose' ? strings(wanted) : wanted)
     }
   })
 })

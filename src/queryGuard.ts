@@ -665,6 +665,26 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
     return slug !== undefined && (typeof id === 'string' || typeof id === 'number') ? { id, slug } : undefined
   }
 
+  /**
+   * Whether a value can be the id of a document of a collection. A join that is
+   * sorted through another join can list values that are no ids of the joined
+   * collection, and a database with typed ids answers a read by such a value with
+   * an error where the others find nothing.
+   */
+  const canBeID = (req: PayloadRequest, slug: string, id: ID): boolean => {
+    const custom = (req.payload.collections[slug] as { customIDType?: string } | undefined)?.customIDType
+    if ((custom ?? req.payload.db.defaultIDType) === 'number') {
+      return typeof id === 'number' ? Number.isFinite(id) : /^-?\d+$/.test(id)
+    }
+    if (custom || typeof id !== 'string') {
+      return true
+    }
+    // Ids the database makes itself: an ObjectId in MongoDB, a UUID elsewhere.
+    return req.payload.db.name === 'mongoose'
+      ? /^[\da-f]{24}$/i.test(id)
+      : /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id)
+  }
+
   const valueAt = (doc: unknown, path: string): unknown =>
     path.split('.').reduce<unknown>((value, segment) => (isPlainObject(value) ? value[segment] : undefined), doc)
 
@@ -684,14 +704,18 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       totalDocs?: number
     }>
 
-  /** Orders documents by a `sort` the way a list of them is ordered: numbers as numbers, the rest as text, nothing last. */
-  const compareBy = (sort: string | string[]) => {
-    const keys = ([] as string[])
+  /** The fields a `sort` names, in its order, each with its direction. */
+  const sortKeys = (sort: string | string[]): Array<{ descending: boolean; path: string }> =>
+    ([] as string[])
       .concat(sort)
       .flatMap((entry) => entry.split(','))
       .map((entry) => entry.trim())
       .filter((entry) => entry !== '' && entry !== '-')
       .map((entry) => (entry.startsWith('-') ? { descending: true, path: entry.slice(1) } : { descending: false, path: entry }))
+
+  /** Orders documents by a `sort` the way a list of them is ordered: numbers as numbers, the rest as text, nothing last. */
+  const compareBy = (sort: string | string[]) => {
+    const keys = sortKeys(sort)
     return (first: unknown, second: unknown): number => {
       for (const key of keys) {
         const [a, b] = [valueAt(first, key.path), valueAt(second, key.path)]
@@ -729,7 +753,19 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
     const several = Array.isArray(field.collection)
     const limit = typeof query.limit === 'number' ? query.limit : (field.defaultLimit ?? 10)
     const page = typeof query.page === 'number' && query.page > 0 ? query.page : 1
-    const sort = (query.sort ?? field.defaultSort) as string | string[] | undefined
+    const asked = (query.sort ?? field.defaultSort) as string | string[] | undefined
+    // The SQL adapters cannot put documents in the order of a field behind a join
+    // field: such a read fails or gives no documents. A list asked in such an order
+    // is read in the order of the collection, which is also the order Payload gives
+    // it in a read of drafts.
+    const behindJoin =
+      context.req.payload.db.name !== 'mongoose' &&
+      sortKeys(asked ?? []).some((key) =>
+        ([] as string[])
+          .concat(field.collection)
+          .some((slug) => chainsOf(context, slug, key.path).some((chain) => chain.fields.some((passed) => passed.type === 'join'))),
+      )
+    const sort = behindJoin ? undefined : asked
     const pointsHere = Array.isArray(field.targetField?.relationTo)
       ? { [field.on]: { equals: { relationTo: parent.slug, value: parent.id } } }
       : { [field.on]: { equals: parent.id } }
@@ -851,7 +887,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       lists.push({ slug, value })
       for (const entry of value.docs) {
         const known = entryOf(entry, slug)
-        if (known) {
+        if (known && req.payload.collections[known.slug] && canBeID(req, known.slug, known.id)) {
           ids.set(known.slug, (ids.get(known.slug) ?? new Map<string, ID>()).set(String(known.id), known.id))
         }
       }
