@@ -47,8 +47,18 @@ beforeAll(async () => {
               { name: 'children', type: 'join', collection: 'posts', on: 'parent' },
               { name: 'notes', type: 'join', collection: 'notes', on: 'post' },
               { name: 'stickers', type: 'join', collection: 'stickers', on: 'post' },
+              { name: 'author', type: 'relationship', relationTo: 'users' },
             ],
             versions: { drafts: true },
+          }
+        }
+        if (collection.slug === 'users') {
+          // "My posts": a join on the collection of users, and a user that Payload
+          // reads with the documents of its lists in it.
+          return {
+            ...collection,
+            auth: { ...(typeof collection.auth === 'object' ? collection.auth : {}), depth: 1 },
+            fields: [...collection.fields, { name: 'written', type: 'join', collection: 'posts', on: 'author' }],
           }
         }
         return collection
@@ -142,6 +152,9 @@ beforeAll(async () => {
   admin = await createActor(app, { roles: ['admin'] })
   reader = await createActor(app, { capabilities: ['teams:read'] })
   await grant(app, reader, { id: teamA.id, collection: 'teams' }, { capabilities: ['posts:read'] })
+  for (const id of [hidden.x, open.a, hidden.y, open.b]) {
+    await app.payload.update({ id, collection: 'posts', data: { author: reader.id, internalNotes: 'not for readers' } } as never)
+  }
 }, 300_000)
 afterAll(() => app?.stop())
 
@@ -280,6 +293,67 @@ describe('the hook of a plugin that is listed after the permissions plugin', () 
   })
 })
 
+describe('the join lists of the user of a request', () => {
+  // Payload reads the user of a login, of a refreshed token and of a request from the
+  // database with access control switched off, and the lists of its join fields with
+  // it. The reader wrote two posts of team A and two of team B, which it cannot read.
+  const mine = () => strings([open.a, open.b])
+  /** The ids in the list, after a check that no entry carries a field the reader may not read. */
+  const written = (user: any): string[] => {
+    expect(user?.written?.docs, JSON.stringify(user).slice(0, 300)).toBeDefined()
+    for (const entry of user.written.docs) {
+      expect(entry === null || typeof entry !== 'object' || !('internalNotes' in entry), JSON.stringify(entry)).toBe(true)
+    }
+    return strings(idsIn(user.written))
+  }
+  const login = () => rest(app, 'POST', '/users/login', { body: { email: reader.user.email, password: 'test-password' } })
+
+  it('are checked in the answer of a login', async () => {
+    const answer = await login()
+    expect(answer.status).toBe(200)
+    expect(written(answer.json.user)).toEqual(mine())
+    const local = await app.payload.login({ collection: 'users', data: { email: reader.user.email, password: 'test-password' } } as never)
+    expect(written(local.user)).toEqual(mine())
+  })
+
+  it('are checked in the answer of a refreshed token', async () => {
+    const { token } = (await login()).json
+    const answer = await rest(app, 'POST', '/users/refresh-token', { token })
+    expect(answer.status).toBe(200)
+    expect(written(answer.json.user)).toEqual(mine())
+  })
+
+  it('are checked in the answer of /me', async () => {
+    const answer = await rest(app, 'GET', '/users/me', { token: reader.token })
+    expect(written(answer.json.user)).toEqual(mine())
+  })
+
+  it('are checked in the user that payload.auth returns', async () => {
+    const { user } = await app.payload.auth({ headers: new Headers({ Authorization: `JWT ${reader.token}` }) })
+    expect(written(user)).toEqual(mine())
+  })
+
+  it('are checked over GraphQL', async () => {
+    const fields = 'user { written { docs { id } } }'
+    const loggedIn = await graphql(app, `mutation { loginUser(email: "${reader.user.email}", password: "test-password") { token ${fields} } }`)
+    expect(loggedIn.errors).toBeUndefined()
+    expect(written(loggedIn.data.loginUser.user)).toEqual(mine())
+    // The user of a refreshed token has no join fields in the GraphQL schema.
+    const refreshed = await graphql(app, `mutation { refreshTokenUser { ${fields} } }`, loggedIn.data.loginUser.token)
+    expect(refreshed.errors?.[0]?.message).toMatch(/Cannot query field "written"/)
+    const me = await graphql(app, `query { meUser { ${fields} } }`, reader.token)
+    expect(me.errors).toBeUndefined()
+    expect(written(me.data.meUser.user)).toEqual(mine())
+  })
+
+  it('stay whole for an administrator', async () => {
+    await app.payload.update({ id: hidden.x, collection: 'posts', data: { author: admin.id } } as never)
+    const { user } = await app.payload.auth({ headers: new Headers({ Authorization: `JWT ${admin.token}` }) })
+    expect(strings(idsIn((user as any).written))).toEqual(strings([hidden.x]))
+    await app.payload.update({ id: hidden.x, collection: 'posts', data: { author: reader.id } } as never)
+  })
+})
+
 describe('a join sorted by a field behind another join', () => {
   // Payload's SQL adapters cannot sort by a field behind a join field. A join asked in
   // such an order lists values that are no ids of the joined collection (here the text
@@ -328,6 +402,16 @@ describe('the order of a list that the admin panel keeps as a preference', () =>
     // Without the preference the same query is refused as before.
     await expect(list(reader, 'budget')).rejects.toThrow(/cannot be queried/)
     expect((await rest(app, 'GET', '/teams?sort=budget', { token: reader.token })).status).toBe(400)
+  })
+
+  it('is dropped for a list read over REST too, which hands the order over as a list', async () => {
+    await app.payload.delete({ collection: 'payload-preferences', where: { key: { equals: 'collection-teams' } } } as never)
+    await preference(reader, '-budget')
+    const answer = await rest(app, 'GET', '/teams?sort=-budget', { token: reader.token })
+    expect(answer.status).toBe(200)
+    expect(answer.json.docs.length).toBeGreaterThan(0)
+    expect(await stored(reader)).toEqual({ limit: 25 })
+    expect((await rest(app, 'GET', '/teams?sort=-budget', { token: reader.token })).status).toBe(400)
   })
 
   it('is kept when it is an order the user may ask for', async () => {
