@@ -174,3 +174,118 @@ describe('a scope document in the trash', () => {
     expect((await rest(app, 'GET', '/posts', { token: reader.token })).json.totalDocs).toBe(1)
   })
 })
+
+/**
+ * Payload's own validation of `deletedAt` lets `0`, `""` and `false` through. The
+ * databases store them as the first second of 1970, as nothing, or as a value they
+ * cannot read back, so each of them trashes, restores or breaks a document depending on
+ * the database. The plugin's collections accept a date or `null` and nothing else.
+ */
+describe('a deletedAt that is not a date', () => {
+  const refusal = 'deletedAt must be a date, or null to take the document out of the trash.'
+  const odd: unknown[] = [0, 1, '', ' ', 'soon', false, true, [], {}]
+  /** The value as the database has it, read without any hook. */
+  const raw = async (collection: string, id: ID): Promise<unknown> => {
+    const row = await app.payload.db.findOne<Doc>({ collection, where: { id: { equals: id } } } as never)
+    return row?.deletedAt ?? null
+  }
+
+  it('is refused on a system role before anything is stored, for a manager and an administrator', async () => {
+    const admin = await createActor(app, { roles: ['admin'] })
+    const manager = await createActor(app, { capabilities: ['permissions:manage-roles'] })
+    for (const actor of [manager, admin]) {
+      for (const value of odd) {
+        const response = await rest(app, 'PATCH', `/roles/${roles.admin}`, { body: { deletedAt: value }, token: actor.token })
+        expect(response.status, JSON.stringify(value)).toBe(400)
+        expect(message(response), JSON.stringify(value)).toBe(refusal)
+        expect(await raw('roles', roles.admin), JSON.stringify(value)).toBeNull()
+      }
+    }
+    const bulk = await rest(app, 'PATCH', '/roles?where[key][equals]=admin', { body: { deletedAt: 0 }, token: manager.token })
+    expect(bulk.json?.docs ?? []).toHaveLength(0)
+    expect(await raw('roles', roles.admin)).toBeNull()
+    await expect(
+      app.payload.update({ id: roles.admin, collection: 'roles', data: { deletedAt: 0 } as never }),
+    ).rejects.toThrow(refusal)
+    app.perms.invalidateRoles(app.payload)
+    expect(await superUser(admin.token)).toBe(true)
+    expect((await rest(app, 'GET', '/roles?limit=1', { token: admin.token })).status).toBe(200)
+  })
+
+  it('does not take a role out of the trash for a manager who does not hold what it contains', async () => {
+    const role = (await app.payload.create({
+      collection: 'roles',
+      data: { capabilities: ['posts:delete'], key: 'stowed', label: 'Stowed' },
+    })) as Doc
+    const manager = await createActor(app, { capabilities: ['permissions:manage-roles'] })
+    await app.payload.update({ id: role.id, collection: 'roles', data: { deletedAt: now() } as never })
+    const before = await raw('roles', role.id)
+    expect(before).not.toBeNull()
+    for (const value of odd) {
+      for (const path of [`/roles/${role.id}?trash=true`, `/roles/${role.id}`, '/roles?where[key][equals]=stowed&trash=true']) {
+        const response = await rest(app, 'PATCH', path, { body: { deletedAt: value }, token: manager.token })
+        expect(response.json?.docs ?? [], `${JSON.stringify(value)} ${path}`).toHaveLength(0)
+        expect(await raw('roles', role.id), `${JSON.stringify(value)} ${path}`).toEqual(before)
+      }
+    }
+    const byNull = await rest(app, 'PATCH', `/roles/${role.id}?trash=true`, { body: { deletedAt: null }, token: manager.token })
+    expect(byNull.status).toBe(403)
+    expect(await raw('roles', role.id)).toEqual(before)
+  })
+
+  it('is refused on a grant and on a user', async () => {
+    const team = (await app.payload.create({ collection: 'teams', data: { name: 'D' } })) as Doc
+    const user = await createActor(app)
+    const held = (await grant(app, user, { id: team.id, collection: 'teams' }, { capabilities: ['posts:read'] })) as Doc
+    const admin = await createActor(app, { roles: ['admin'] })
+    for (const value of odd) {
+      const onGrant = await rest(app, 'PATCH', `/permission-grants/${held.id}`, { body: { deletedAt: value }, token: admin.token })
+      expect(onGrant.status, JSON.stringify(value)).toBe(400)
+      expect(message(onGrant), JSON.stringify(value)).toBe(refusal)
+      expect(await raw('permission-grants', held.id), JSON.stringify(value)).toBeNull()
+      const onUser = await rest(app, 'PATCH', `/users/${user.id}`, { body: { deletedAt: value }, token: admin.token })
+      expect(onUser.status, JSON.stringify(value)).toBe(400)
+      expect(await raw('users', user.id), JSON.stringify(value)).toBeNull()
+    }
+  })
+})
+
+describe('a grant in the trash that somebody rewrites', () => {
+  it('is judged like any write to a grant: what it would give must be held by the writer', async () => {
+    const create = (collection: string, data: object) => app.payload.create({ collection, data } as never) as Promise<Doc>
+    const team = await create('teams', { name: 'R' })
+    const victim = await createActor(app)
+    const held = (await grant(app, victim, { id: team.id, collection: 'teams' }, { capabilities: ['posts:delete'] })) as Doc
+    const manager = await createActor(app)
+    await grant(app, manager, { id: team.id, collection: 'teams' }, { capabilities: ['permissions:manage-grants', 'posts:read'] })
+    const stored = async () => (await app.payload.findByID({ id: held.id, collection: 'permission-grants', depth: 0, trash: true } as never)) as Doc
+    const patch = (body: object) => rest(app, 'PATCH', `/permission-grants/${held.id}?trash=true`, { body, token: manager.token })
+
+    expect((await rest(app, 'PATCH', `/permission-grants/${held.id}`, { body: { deletedAt: now() }, token: manager.token })).status).toBe(200)
+    const more = await patch({ capabilities: ['posts:delete', 'posts:update', 'permissions:manage-roles'] })
+    expect(more.status).toBe(403)
+    const toSelf = await patch({ holder: { relationTo: 'users', value: manager.id } })
+    expect(toSelf.status).toBe(403)
+    const after = await stored()
+    expect(after.capabilities).toEqual(['posts:delete'])
+    expect(String(after.holder.value)).toBe(String(victim.id))
+    // Less than the writer holds is theirs to write, in the trash as outside it.
+    expect((await patch({ capabilities: ['posts:read'] })).status).toBe(200)
+    expect((await patch({ deletedAt: null })).status).toBe(200)
+  })
+})
+
+describe('a user in the trash whom somebody takes out', () => {
+  it('gets roles and capabilities back only from a writer who may give them', async () => {
+    const user = await createActor(app, { capabilities: ['reports:export'], roles: ['admin'] })
+    const low = await createActor(app)
+    const admin = await createActor(app, { roles: ['admin'] })
+    await app.payload.update({ id: user.id, collection: 'users', data: { deletedAt: now() } as never })
+    const restore = (token: string) => rest(app, 'PATCH', `/users/${user.id}?trash=true`, { body: { deletedAt: null }, token })
+    const refused = await restore(low.token)
+    expect(refused.status).toBe(403)
+    expect(await trashed('users', user.id)).toBe(true)
+    expect((await restore(admin.token)).status).toBe(200)
+    expect(await trashed('users', user.id)).toBe(false)
+  })
+})

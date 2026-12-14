@@ -135,6 +135,7 @@ These steps add the plugin to a new Payload application: the blank template of `
 4. In `src/collections/Posts.ts`, add a collection that uses them.
 
    ```ts
+   // src/collections/Posts.ts
    import type { CollectionConfig } from 'payload'
 
    import { perms } from '../permissions'
@@ -159,6 +160,7 @@ These steps add the plugin to a new Payload application: the blank template of `
 5. Add the collection and the plugin to `src/payload.config.ts`. The template's config already has `buildConfig` and the `Users` and `Media` collections. Add the lines that mention `Posts`, `perms` and `permissionsPlugin`:
 
    ```ts
+   // src/payload.config.ts
    import { permissionsPlugin } from '@xtr-dev/payload-permissions'
 
    import { Posts } from './collections/Posts'
@@ -446,7 +448,7 @@ Being a member of a team gives no rights in that team's own scope until a grant 
 One of three options on the group declaration says who the members are: `userField` (a relationship field on the user that lists the user's groups), `membersField` (a relationship field on the group that lists its users) or `groupsOf` (your own function). Membership is read on every request, so a user who leaves a team loses what the team holds on their next request. [docs/scopes.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#who-is-in-a-group) compares the three.
 
 > [!WARNING]
-> The plugin does not guard the membership field. Whoever may write it can put a user in a group, themselves included, and so give that user everything the group holds. Put access on the field yourself.
+> Putting a user in a group gives that user everything the group holds. The plugin refuses a write that adds a group to a user, or a user to a group, unless the writer could write the group's grants for that user: they need `permissions:manage-grants` in the scope of each grant, and what it contains. A group that holds no grant yet asks nothing, and a grant it gets later reaches everybody in it. So put access on the field yourself that says who may edit membership at all.
 
 ```ts
 {
@@ -709,12 +711,15 @@ Changing a slug, a field name or `userCollections` changes the database schema. 
 - **No deny rules.** Capabilities only add.
 - **No conditions on a grant other than its scope**, such as an expiry date or "own documents only". For the second, write a `Where` and combine it with [`anyOf`](#combining-rules).
 - **No roles for a group that count everywhere.** A grant held by a group always has a scope.
-- **No guard on group membership.** See [Groups as holders](#groups-as-holders).
+- **Who may edit group membership is yours to decide.** The plugin only refuses a write that gives a user more than the writer holds. See [Groups as holders](#groups-as-holders).
+- **A query cannot sort or filter by what the user may not read.** Sorting by a field of a related document, such as `sort=post.title`, answers `400` unless the user reads all of the related collection, and so does a filter through a relationship with several values or a join. A filter through a single relationship matches only through related documents the user reads. Before Payload 3.67 the plugin does not see queries on the versions of a collection. See [docs/DESIGN.md](https://github.com/xtr-dev/payload-permissions/blob/main/docs/DESIGN.md#queries).
+- **Old versions keep the scope they had.** Somebody who could read a document while it was in their team can still read its versions from that time after it has moved to another team.
+- **Locks.** Over REST and GraphQL a document of a guarded collection can be locked only by a user who may update it. In the admin panel, anybody who can open a document holds its lock while they have it open. A user who may update their own account can lock it, and a change to it by somebody else then answers `423` until the lock is deleted or runs out.
 - **Trashed documents keep their grants.** Moving a user, a group or a scope document to Payload's trash runs no delete hook, so their grants stay until the document is deleted for good. A user in the trash cannot log in. A role or a grant in the trash gives nothing.
 - **No localized scope fields.** A `scopedBy` field, a group's `userField` and a group's `membersField` cannot have `localized: true`. The config is refused when it is built.
 - **At most 20 foreign scopes in one update.** An update whose data names more than 20 scopes where the user does not hold the update capability is refused, also when the document is in all of them already.
 - **Checks are not transactions.** A write is checked against what is stored at that moment. Two requests that arrive together can both pass a check that only one of them would pass after the other, such as two `first-register` calls on an empty collection, which Payload itself lets through.
-- **A holder who may update a document may empty its `scopedBy` field.** The document is then in no scope, and only users who hold the capability everywhere reach it.
+- **A document cannot be left without a scope by a scoped holder.** An update that empties every `scopedBy` field needs the update capability everywhere. Removing one scope of several is allowed, also one where the user holds nothing.
 - **No push between servers when a role changes.** The delay is at most `roleCacheTtlMs`. See [Caching](#caching).
 - **No capabilities for collections or globals you did not list.**
 - **No migration from an existing role field.** Give your users roles in a script of your own.
@@ -737,7 +742,9 @@ Changing a slug, a field name or `userCollections` changes the database schema. 
 | A user holds a capability through a grant and `perms.has` returns `false` | Without options, `has` asks whether the user holds the capability everywhere. Pass `{ scope }`, `{ doc }` or `{ anyScope: true }`. See [Checks with a scope](#checks-with-a-scope) |
 | A user with a grant in a team gets `403` on create | The new document must be in a scope where the user holds `<slug>:create`: send the `scopedBy` field with that team. Without the field the message is `You can only put this document in a scope where you hold "<slug>:create".` With another team in the field it is Payload's own `You are not allowed to perform this action.` |
 | `perms.has({ payload, user }, …)` returns `false` in a script for a user who holds the capability | With more than one user collection, the user object needs its `collection` property, such as `collection: 'users'`. `req.user` and the user from `payload.auth` have it. Add it to a user document you loaded yourself |
-| `hidden` hides a collection from everyone | The user of the request has no `permissions` field. The plugin puts it on the user that Payload's logins and the auth strategies of your collections return, from its `onInit`. It is missing when Payload was started with `disableOnInit: true`, and on a user object your own code builds. Add it there: `user.permissions = await perms.snapshot({ payload, user })` |
+| `hidden` hides a collection from a user who logs in with an API key or through an authentication strategy of your own | The user of the request has no `permissions` field. The plugin puts it on the user that the auth strategies return, from its `onInit`. It is missing when Payload was started with `disableOnInit: true` (users who log in with a token still have it then), and on a user object your own code builds. Add it there: `user.permissions = await perms.snapshot({ payload, user })` |
+| `The following path cannot be queried: post.title` | The query sorts or filters by a field of a related document that the user reads only in part, or by a field they may not read. See [Limits and caveats](#limits-and-caveats) |
+| `deletedAt must be a date, or null to take the document out of the trash.` | A write to a role, a grant or a user sent `deletedAt` as `0`, `""`, `false` or another value that is not a date |
 | A role change shows on one server and not on another | The other server still uses its copy of the roles, for at most `roleCacheTtlMs`. See [Caching](#caching) |
 | `Roles and capabilities cannot be set without being logged in.` | See [Public sign-up](#public-sign-up) |
 

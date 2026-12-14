@@ -11,8 +11,17 @@ export interface PermissionMessages {
   cannotGrant: (args: { capabilities: string[]; req?: PayloadRequest }) => string
   /** A write tried to change the capabilities of a role whose capabilities come from code. */
   codeOwnedRole: (args: { key: string; req?: PayloadRequest }) => string
+  /**
+   * An update would leave a document in no scope at all, and the writer does not hold
+   * the capability everywhere.
+   */
+  emptiedScope: (args: { capability: string; req?: PayloadRequest }) => string
+  /** A write set `deletedAt` (the trash) to something that is neither a date nor null. */
+  invalidDeletedAt: (args: { req?: PayloadRequest }) => string
   /** The scope of a grant is not one document of a collection that grants can be scoped to. */
   invalidScope: (args: { req?: PayloadRequest }) => string
+  /** A request tried to lock a document for editing that its user may not update. */
+  lockWithoutUpdate: (args: { req?: PayloadRequest }) => string
   /**
    * On create: the writer holds the capability in none of the scopes the document is
    * in. On update: the write adds a scope where the writer does not hold it.
@@ -42,7 +51,11 @@ export const defaultMessages: PermissionMessages = {
     `You cannot grant what you do not hold yourself: ${quoted(capabilities)}.`,
   codeOwnedRole: ({ key }) =>
     `The capabilities of the role "${key}" are set in code and cannot be changed.`,
+  emptiedScope: ({ capability }) =>
+    `Only somebody who holds "${capability}" everywhere can take this document out of every scope.`,
+  invalidDeletedAt: () => 'deletedAt must be a date, or null to take the document out of the trash.',
   invalidScope: () => 'The scope of a grant must be one document of a collection that grants can be limited to.',
+  lockWithoutUpdate: () => 'You can only lock a document that you are allowed to update.',
   outsideScope: ({ capability }) =>
     `You can only put this document in a scope where you hold "${capability}".`,
   protectedRole: ({ key }) => `The role "${key}" must keep the capability "*".`,
