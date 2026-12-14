@@ -1023,6 +1023,13 @@ export const permissionsPlugin =
           : [],
       )
 
+    /**
+     * The request in which the `permissions` field of a user document was computed, by
+     * the value of the field. An authentication strategy gets the user with that value
+     * and can then go on in the same request, where what the user holds is known.
+     */
+    const snapshotRequests = new WeakMap<object, PayloadRequest>()
+
     const userFields = (userCollection: string): Field[] => [
       {
         name: fields.roles,
@@ -1133,11 +1140,13 @@ export const permissionsPlugin =
               if (findMany || !originalDoc || originalDoc.id === undefined) {
                 return undefined
               }
-              return perms.snapshot({
+              const snapshot = await perms.snapshot({
                 payload: req.payload,
                 req,
                 user: { ...originalDoc, collection: userCollection },
               })
+              snapshotRequests.set(snapshot, req)
+              return snapshot
             },
           ],
         },
@@ -1902,25 +1911,28 @@ export const permissionsPlugin =
           ensureGuarded(args.payload)
           const result = await strategy.authenticate(args)
           const user = result?.user as null | Record<string, unknown> | undefined
-          if (
-            user &&
-            typeof user.collection === 'string' &&
-            userCollections.includes(user.collection) &&
-            user[fields.effective] === undefined
-          ) {
-            // Newer Payload versions hand the strategy the request. With it, the
-            // checks of the request reuse what is computed here.
-            const { req } = args as { req?: PayloadRequest }
+          if (!user || typeof user.collection !== 'string') {
+            return result
+          }
+          // Newer Payload versions hand the strategy the request. With it, the checks
+          // of the request reuse what is computed here. Older versions do not: there
+          // the strategy read the user in a request of its own, in which the
+          // `permissions` field was computed, and that request serves the steps
+          // below, so that they reuse what it computed.
+          const computed = user[fields.effective]
+          const req =
+            (args as { req?: PayloadRequest }).req ??
+            (typeof computed === 'object' && computed !== null ? snapshotRequests.get(computed) : undefined) ??
+            (await createLocalReq({ user: user as never }, args.payload))
+          if (userCollections.includes(user.collection) && user[fields.effective] === undefined) {
             user[fields.effective] = await perms.snapshot({ payload: args.payload, req, user })
           }
           // Payload reads the user of a request with access control switched off, and
-          // the lists of its join fields with it. This user is what `payload.auth`
-          // returns and what the admin panel sends to the browser, so the lists are
-          // checked here, as the user.
-          if (user && typeof user.collection === 'string') {
-            const { req } = args as { req?: PayloadRequest }
-            await guard.checkUser(req ?? (await createLocalReq({ user: user as never }, args.payload)), user.collection, user)
-          }
+          // fills in the documents it relates to the same way. This user is what
+          // `payload.auth` returns and what the admin panel sends to the browser, so
+          // what it holds of other documents is made what the user reads, here.
+          const auth = args.payload.collections[user.collection]?.config.auth as { depth?: number } | undefined
+          await guard.checkUser(req, user.collection, user, { depth: (args as { isGraphQL?: boolean }).isGraphQL ? 0 : auth?.depth })
           return result
         },
       }))
@@ -2062,19 +2074,16 @@ export const permissionsPlugin =
         const hooks = collection.hooks as { afterOperation?: unknown[]; beforeOperation?: unknown[] }
         // The check on queries goes last, behind the hooks of plugins that are listed
         // after this one: a hook that ran after it could write a query nobody judges.
-        hooks.beforeOperation = [...(hooks.beforeOperation ?? []).filter((hook) => hook !== guard.beforeOperation), guard.beforeOperation]
-        hooks.afterOperation ??= []
-        if (!hooks.afterOperation.includes(guard.afterOperation)) {
-          hooks.afterOperation.push(guard.afterOperation)
-        }
+        hooks.beforeOperation = [...withoutGuards(hooks.beforeOperation), guard.beforeOperation]
+        hooks.afterOperation = [...withoutGuards(hooks.afterOperation), guard.afterOperation]
         if (collection.slug === 'payload-locked-documents') {
           const document = collection.fields.find((field) => 'name' in field && field.name === 'document') as
             | { hooks?: { beforeValidate?: FieldHook[] } }
             | undefined
-          if (document && !document.hooks?.beforeValidate?.includes(lockGuard)) {
+          if (document) {
             document.hooks = {
               ...document.hooks,
-              beforeValidate: [...(document.hooks?.beforeValidate ?? []), lockGuard],
+              beforeValidate: [...withoutGuards(document.hooks?.beforeValidate), lockGuard],
             }
           }
         }
@@ -2083,6 +2092,10 @@ export const permissionsPlugin =
 
     // How `ensureGuarded` finds these steps from a config that holds this hook.
     Object.assign(guard.beforeOperation, { [GUARD_BUILT]: guardBuiltCollections })
+    const afterHotReload = ({ payload }: { payload: Payload }): void => ensureGuarded(payload)
+    for (const hook of [guard.beforeOperation, guard.afterOperation, lockGuard, afterHotReload]) {
+      Object.assign(hook, { [GUARD]: true })
+    }
 
     return {
       ...incoming,
@@ -2090,14 +2103,14 @@ export const permissionsPlugin =
         ...collection,
         hooks: {
           ...collection.hooks,
-          afterOperation: [...(collection.hooks?.afterOperation ?? []), guard.afterOperation],
-          beforeOperation: [...(collection.hooks?.beforeOperation ?? []), guard.beforeOperation],
+          afterOperation: [...withoutGuards(collection.hooks?.afterOperation), guard.afterOperation],
+          beforeOperation: [...withoutGuards(collection.hooks?.beforeOperation), guard.beforeOperation],
         },
       })),
       endpoints,
       hooks: {
         ...incoming.hooks,
-        afterHotReload: [...((incoming.hooks as { afterHotReload?: unknown[] } | undefined)?.afterHotReload ?? []), ({ payload }: { payload: Payload }) => ensureGuarded(payload)],
+        afterHotReload: [...withoutGuards((incoming.hooks as { afterHotReload?: unknown[] } | undefined)?.afterHotReload), afterHotReload],
       } as Config['hooks'],
       onInit: async (payload) => {
         requireSupportedPayload()
@@ -2110,7 +2123,21 @@ export const permissionsPlugin =
     }
   }
 
-const GUARD_BUILT = Symbol('payload-permissions.guardBuiltCollections')
+/**
+ * Marks the hooks that the plugin puts on collections Payload has built, and names the
+ * steps that put them there. Both are registered symbols: in development the module of
+ * the plugin can be loaded again while Payload keeps running, and a hook of the
+ * earlier load must still be known as one of the plugin's.
+ */
+const GUARD = Symbol.for('payload-permissions.guard')
+const GUARD_BUILT = Symbol.for('payload-permissions.guardBuiltCollections')
+
+/**
+ * A list of hooks without the plugin's own. The plugin adds its hook after this, so
+ * that a list holds it once, also when the steps are taken a second time or by a
+ * second call of the plugin on a config that was built again.
+ */
+const withoutGuards = <T>(hooks: T[] | undefined): T[] => (hooks ?? []).filter((hook) => !(hook as { [GUARD]?: boolean })[GUARD])
 const guardedConfigs = new WeakSet<object>()
 
 /**

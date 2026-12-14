@@ -347,11 +347,17 @@ export type QueryGuard = {
   /** Judges the query of an operation. Meant to be the last `beforeOperation` hook of a collection. */
   beforeOperation: CollectionBeforeOperationHook
   /**
-   * Checks the lists of join fields in a user document that Payload read with access
-   * control switched off (the user of a login, of a refreshed token, of an
-   * authentication strategy), as that user. The document is changed in place.
+   * Makes a user document that Payload read with access control switched off (the
+   * user of a request, of a login, of a refreshed token) hold of other documents only
+   * what that user reads. Gives the document to use: the one it was given, changed in
+   * place, or with `answer` the user's own reading of it.
    */
-  checkUser: (req: PayloadRequest, slug: string, user: Record<string, unknown>) => Promise<void>
+  checkUser: (
+    req: PayloadRequest,
+    slug: string,
+    user: Record<string, unknown>,
+    options?: { answer?: boolean; depth?: number },
+  ) => Promise<Record<string, unknown>>
 }
 
 export type QueryGuardOptions = {
@@ -948,20 +954,8 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
   }
   type ListQuery = { currentDepth?: number; depth?: number; draft?: boolean; joins?: unknown }
 
-  /** Whether an entry of a join's list is a document, not an id: what Payload puts there at `depth` 1 or more. */
-  const holdsDocument = (entry: unknown): boolean =>
-    isPlainObject(entry) && (typeof entry.relationTo === 'string' && 'value' in entry ? isPlainObject(entry.value) : true)
-
-  /**
-   * Checks the lists of join fields in documents of one collection, in place.
-   *
-   * `unchecked` says that Payload read the documents with access control switched off,
-   * as it reads the user of a request. Nothing in their lists was asked of the user's
-   * access then: a page of such a list is filled with documents the user cannot read.
-   * So each list is read again, as the lists of drafts are, and a document in a list
-   * (not an id) is replaced by that document as the user reads it.
-   */
-  const checkLists = async (req: PayloadRequest, config: JoinConfig, docs: unknown[], query: ListQuery, unchecked: boolean): Promise<void> => {
+  /** Checks the lists of join fields in documents of one collection that were read under access control, in place. */
+  const checkLists = async (req: PayloadRequest, config: JoinConfig, docs: unknown[], query: ListQuery): Promise<void> => {
     const joins = [...Object.values(config.joins ?? {}).flat(), ...(config.polymorphicJoins ?? [])]
     // The lists that are in the documents: a read can leave them out (`joins: false`,
     // `select`), and GraphQL reads a join by a query of its own.
@@ -986,7 +980,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
         readsAll.set(join, all)
       }
     }
-    const fromVersions = !unchecked && query.draft === true && Boolean(config.versions?.drafts)
+    const fromVersions = query.draft === true && Boolean(config.versions?.drafts)
     const asked = (isPlainObject(query.joins) && judgedJoins.get(query.joins)) || {}
     const depth = typeof query.depth === 'number' ? query.depth : req.payload.config.defaultDepth
     const currentDepth = query.currentDepth ?? 1
@@ -994,41 +988,37 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
     // the one that fetches the documents to show for them, where the depth of the
     // request asks for documents.
     const populate = fromVersions && currentDepth <= depth
-    /** Whether a list stands as Payload made it: the user reads all of the joined collection, and no entry was read without the user's access to its fields. */
-    const stands = (join: JoinEntry, value: JoinValue): boolean => Boolean(readsAll.get(join)) && !(unchecked && value.docs.some(holdsDocument))
     // The lists to read again, for all documents at once where that can be done.
     const again = new Map<JoinEntry, Map<string, JoinValue> | undefined>()
-    if (fromVersions || unchecked) {
-      for (const { join, value } of present) {
-        if (!stands(join, value) && !again.has(join)) {
+    if (fromVersions) {
+      for (const { join } of present) {
+        if (!readsAll.get(join) && !again.has(join)) {
           const parents = present.flatMap((entry) =>
             entry.join === join && isPlainObject(entry.doc) && (typeof entry.doc.id === 'string' || typeof entry.doc.id === 'number') ? [entry.doc.id] : [],
           )
           const own = asked[join.joinPath]
-          again.set(join, await readJoins(context, { ids: parents, slug: config.slug }, join, isPlainObject(own) ? own : {}, fromVersions))
+          again.set(join, await readJoins(context, { ids: parents, slug: config.slug }, join, isPlainObject(own) ? own : {}, true))
         }
       }
     }
     // The lists to check, with the collection of a join over one collection, and
     // the ids in them by collection.
-    const lists: Array<{ documents: boolean; slug?: string; value: JoinValue }> = []
+    const lists: Array<{ slug?: string; value: JoinValue }> = []
     const ids = new Map<string, Map<string, ID>>()
     for (const { doc, join, value } of present) {
-      if (stands(join, value)) {
+      if (readsAll.get(join)) {
         continue
       }
-      // Whether the list held documents, which the user then gets as it reads them.
-      const documents = unchecked && value.docs.some(holdsDocument)
-      if ((fromVersions || unchecked) && isPlainObject(doc) && (typeof doc.id === 'string' || typeof doc.id === 'number')) {
+      if (fromVersions && isPlainObject(doc) && (typeof doc.id === 'string' || typeof doc.id === 'number')) {
         const own = asked[join.joinPath]
         const read =
           again.get(join)?.get(String(doc.id)) ??
-          (await readJoin(context, { id: doc.id, slug: config.slug }, join, isPlainObject(own) ? own : {}, fromVersions))
+          (await readJoin(context, { id: doc.id, slug: config.slug }, join, isPlainObject(own) ? own : {}, true))
         delete value.totalDocs
         Object.assign(value, read)
       }
       const slug = typeof join.field.collection === 'string' ? join.field.collection : undefined
-      lists.push({ documents, slug, value })
+      lists.push({ slug, value })
       for (const entry of value.docs) {
         const known = entryOf(entry, slug)
         if (known && req.payload.collections[known.slug] && canBeID(req, known.slug, known.id)) {
@@ -1050,11 +1040,11 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
         req,
         trash: true,
         where: { id: { in: [...wanted.values()] } },
-        ...(populate ? { currentDepth: currentDepth + 1, depth } : { depth: 0, joins: false, ...(lists.some((list) => list.documents) ? {} : { select: {} }) }),
+        ...(populate ? { currentDepth: currentDepth + 1, depth } : { depth: 0, joins: false, select: {} }),
       } as never)) as unknown as { docs: Array<{ id: ID }> }
       readable.set(slug, new Map(found.docs.map((doc) => [String(doc.id), doc])))
     }
-    for (const { documents, slug, value } of lists) {
+    for (const { slug, value } of lists) {
       const kept: unknown[] = []
       for (const entry of value.docs) {
         const known = entryOf(entry, slug)
@@ -1062,7 +1052,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
         if (!known || doc === undefined) {
           continue
         }
-        if (populate || documents) {
+        if (populate) {
           kept.push(slug === undefined ? { relationTo: known.slug, value: doc } : doc)
         } else {
           kept.push(entry)
@@ -1075,30 +1065,336 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
     }
   }
 
-  const checkUser: QueryGuard['checkUser'] = async (req, slug, user) => {
-    const config = req.payload.collections[slug]?.config as JoinConfig | undefined
-    if (!config) {
-      return
+  /** The id of a related document, whether the value is the id or the document. */
+  const idOfRelated = (value: unknown): unknown => (isPlainObject(value) && 'id' in value ? value.id : value)
+
+  /** Whether a value of a relationship or upload field, of any shape, holds a document in place of an id. */
+  const holdsDocument = (value: unknown): boolean => {
+    if (Array.isArray(value)) {
+      return value.some(holdsDocument)
     }
-    // The checks ask the access of the request's user. A strategy has not set it yet.
-    // A login and a refresh have, and that one is used: the user in their answer has
+    if (!isPlainObject(value)) {
+      return false
+    }
+    if (typeof value.relationTo === 'string' && 'value' in value) {
+      return isPlainObject(value.value)
+    }
+    // A document, or the values of a localized field by locale.
+    return 'id' in value || Object.values(value).some(holdsDocument)
+  }
+
+  /**
+   * A value of a relationship or upload field with ids in place of documents. Where
+   * `readable` has the document as the user reads it, that document is put there.
+   */
+  const related = (value: unknown, readable: unknown): unknown => {
+    const found = new Map<string, unknown>()
+    const collect = (entry: unknown): void => {
+      if (Array.isArray(entry)) {
+        entry.forEach(collect)
+      } else if (isPlainObject(entry)) {
+        if (typeof entry.relationTo === 'string' && 'value' in entry) {
+          if (isPlainObject(entry.value)) {
+            found.set(`${entry.relationTo}:${String(entry.value.id)}`, entry.value)
+          }
+        } else if ('id' in entry) {
+          found.set(`:${String(entry.id)}`, entry)
+        } else {
+          Object.values(entry).forEach(collect)
+        }
+      }
+    }
+    collect(readable)
+    const place = (entry: unknown): unknown => {
+      if (Array.isArray(entry)) {
+        return entry.map(place)
+      }
+      if (!isPlainObject(entry)) {
+        return found.get(`:${String(entry)}`) ?? entry
+      }
+      if (typeof entry.relationTo === 'string' && 'value' in entry) {
+        const id = idOfRelated(entry.value)
+        return { ...entry, value: found.get(`${entry.relationTo}:${String(id)}`) ?? id }
+      }
+      if ('id' in entry) {
+        return found.get(`:${String(entry.id)}`) ?? entry.id
+      }
+      return Object.fromEntries(Object.entries(entry).map(([locale, inner]) => [locale, place(inner)]))
+    }
+    return place(value)
+  }
+
+  /** Whether a rich text value holds a related document in place of its id, at any depth. */
+  const richHoldsDocument = (value: unknown): boolean =>
+    Array.isArray(value)
+      ? value.some(richHoldsDocument)
+      : isPlainObject(value) && ((typeof value.relationTo === 'string' && isPlainObject(value.value)) || Object.values(value).some(richHoldsDocument))
+
+  /** A rich text value with the ids of related documents in place of the documents. */
+  const richWithIDs = (value: unknown): unknown => {
+    if (Array.isArray(value)) {
+      return value.map(richWithIDs)
+    }
+    if (!isPlainObject(value)) {
+      return value
+    }
+    if (typeof value.relationTo === 'string' && isPlainObject(value.value)) {
+      return { ...value, value: idOfRelated(value.value) }
+    }
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, richWithIDs(inner)]))
+  }
+
+  /** The fields of a row of a blocks field, by the type the row names. */
+  const blockFields = (req: PayloadRequest, field: AnyField, row: unknown): AnyField[] => {
+    const type = isPlainObject(row) ? row.blockType : undefined
+    const own = (field.blocks as Array<{ flattenedFields?: AnyField[]; slug?: string }> | undefined)?.find((block) => block.slug === type)
+    const shared = (req.payload.blocks as Record<string, { flattenedFields?: AnyField[] }> | undefined)?.[String(type)]
+    return own?.flattenedFields ?? shared?.flattenedFields ?? []
+  }
+
+  /**
+   * Walks a document along its fields, into groups, named tabs and the rows of arrays
+   * and blocks, and calls `visit` for every field that can hold another document: a
+   * relationship, an upload, a join and a rich text. `other` is a second reading of the
+   * same document, walked alongside where it has the same parts. A row is matched by
+   * its id, and by its place where rows have none.
+   */
+  const eachRelation = (
+    req: PayloadRequest,
+    fields: AnyField[],
+    doc: Record<string, unknown>,
+    other: Record<string, unknown> | undefined,
+    visit: (field: AnyField, holder: Record<string, unknown>, other: Record<string, unknown> | undefined) => void,
+  ): void => {
+    for (const field of fields) {
+      const name = field.name
+      if (!name || !(name in doc)) {
+        continue
+      }
+      if (field.type === 'relationship' || field.type === 'upload' || field.type === 'join' || field.type === 'richText') {
+        visit(field, doc, other)
+        continue
+      }
+      const within = (value: unknown, second: unknown): void => {
+        if (field.type === 'group' || field.type === 'tab') {
+          if (isPlainObject(value)) {
+            eachRelation(req, field.flattenedFields ?? [], value, isPlainObject(second) ? second : undefined, visit)
+          }
+        } else if (Array.isArray(value)) {
+          const rows = Array.isArray(second) ? second : []
+          value.forEach((row, index) => {
+            if (isPlainObject(row)) {
+              const twin = rows.find((candidate) => isPlainObject(candidate) && row.id !== undefined && candidate.id === row.id) ?? (row.id === undefined ? rows[index] : undefined)
+              eachRelation(req, field.type === 'blocks' ? blockFields(req, field, row) : (field.flattenedFields ?? []), row, isPlainObject(twin) ? twin : undefined, visit)
+            }
+          })
+        }
+      }
+      if (field.type !== 'group' && field.type !== 'tab' && field.type !== 'array' && field.type !== 'blocks') {
+        continue
+      }
+      const [value, second] = [doc[name], other?.[name]]
+      // With every locale asked for, a localized field holds its values by locale.
+      if (field.localized && req.locale === 'all' && isPlainObject(value)) {
+        for (const [locale, inner] of Object.entries(value)) {
+          within(inner, isPlainObject(second) ? second[locale] : undefined)
+        }
+      } else {
+        within(value, second)
+      }
+    }
+  }
+
+  /** The documents that a value of a relationship, upload or join field holds in place of ids, each with its collection. */
+  const documentsIn = (value: unknown, slug: string | undefined, into: Array<{ doc: Record<string, unknown>; slug: string | undefined }> = []) => {
+    if (Array.isArray(value)) {
+      value.forEach((entry) => documentsIn(entry, slug, into))
+    } else if (isPlainObject(value)) {
+      if (typeof value.relationTo === 'string' && 'value' in value) {
+        documentsIn(value.value, value.relationTo, into)
+      } else if ('id' in value) {
+        into.push({ slug, doc: value })
+      } else {
+        // The values of a localized field by locale.
+        Object.values(value).forEach((entry) => documentsIn(entry, slug, into))
+      }
+    }
+    return into
+  }
+
+  /**
+   * Whether the user of the request may read every field of a document that has a
+   * read access of its own, asked the way Payload asks it when it reads the document.
+   */
+  const fieldsReadable = async (
+    req: PayloadRequest,
+    fields: AnyField[],
+    holder: Record<string, unknown>,
+    doc: Record<string, unknown>,
+    blockData?: Record<string, unknown>,
+  ): Promise<boolean> => {
+    for (const field of fields) {
+      const name = field.name
+      if (!name || !(name in holder)) {
+        continue
+      }
+      const read = field.access?.read as ((args: Record<string, unknown>) => unknown) | undefined
+      if (read) {
+        const allowed = await Promise.resolve(read({ id: doc.id, blockData, data: doc, doc, req, siblingData: holder })).catch(() => false)
+        if (!allowed) {
+          return false
+        }
+      }
+      const value = holder[name]
+      const parts = field.localized && req.locale === 'all' && isPlainObject(value) ? Object.values(value) : [value]
+      for (const part of parts) {
+        if ((field.type === 'group' || field.type === 'tab') && isPlainObject(part)) {
+          if (!(await fieldsReadable(req, field.flattenedFields ?? [], part, doc, blockData))) {
+            return false
+          }
+        } else if ((field.type === 'array' || field.type === 'blocks') && Array.isArray(part)) {
+          for (const row of part) {
+            if (!isPlainObject(row)) {
+              continue
+            }
+            const inner = field.type === 'blocks' ? blockFields(req, field, row) : (field.flattenedFields ?? [])
+            if (!(await fieldsReadable(req, inner, row, doc, field.type === 'blocks' ? row : blockData))) {
+              return false
+            }
+          }
+        }
+      }
+    }
+    return true
+  }
+
+  /**
+   * Whether everything a document holds of other documents is what the user of the
+   * request reads whole: every document in a relationship, an upload or a join is of a
+   * collection whose read access gives this user plain `true`, with every field
+   * readable, and so on for what those documents hold. A list of a join stands where
+   * the user reads all of the joined collections. Rich text that holds a document does
+   * not stand: its fields are the editor's to know.
+   *
+   * Where this is so, a read under access control gives the same document, and the
+   * read is left out. An administrator is the common case.
+   */
+  const relationsStand = async (context: Context, fields: AnyField[], doc: Record<string, unknown>): Promise<boolean> => {
+    const { req } = context
+    const found: Array<{ field: AnyField; value: unknown }> = []
+    eachRelation(req, fields, doc, undefined, (field, holder) => found.push({ field, value: holder[field.name as string] }))
+    for (const { field, value } of found) {
+      if (field.type === 'richText') {
+        if (richHoldsDocument(value)) {
+          return false
+        }
+        continue
+      }
+      const single = (slugs: string | string[] | undefined) => (typeof slugs === 'string' ? slugs : undefined)
+      let documents: ReturnType<typeof documentsIn>
+      if (field.type === 'join') {
+        for (const joined of ([] as string[]).concat(field.collection ?? [])) {
+          if ((await readAccess(context, joined)) !== true) {
+            return false
+          }
+        }
+        documents = documentsIn(isPlainObject(value) ? value.docs : undefined, single(field.collection))
+      } else {
+        documents = documentsIn(value, single(field.relationTo))
+      }
+      for (const { slug, doc: inner } of documents) {
+        if (!slug || (await readAccess(context, slug)) !== true) {
+          return false
+        }
+        const innerFields = fieldsOf(req, slug)
+        if (!(await fieldsReadable(req, innerFields, inner, inner)) || !(await relationsStand(context, innerFields, inner))) {
+          return false
+        }
+      }
+    }
+    return true
+  }
+
+  /**
+   * Payload reads the user of a request, of a login and of a refreshed token with
+   * access control switched off, and fills in the related documents the same way: a
+   * relationship of the user to a document the user cannot read then holds that
+   * document whole, and a join field lists documents the user cannot read. This user
+   * is what `payload.auth` returns, what the admin panel sends to the browser and what
+   * a login answers.
+   *
+   * So the user reads their own document here, under access control and at the same
+   * depth, and everything in the user document that comes from another document is
+   * taken from that reading: the documents in relationships and uploads, the lists of
+   * join fields and rich text. The user's own values stay as Payload read them, also
+   * the fields the user may not read of itself, because access functions go by them.
+   * A relationship always keeps its id: it holds the document only where the user's
+   * own reading holds it.
+   *
+   * With `answer`, the document is one that goes to the client and nowhere else, and
+   * the user's own reading is returned in its place.
+   */
+  const checkUser: QueryGuard['checkUser'] = async (req, slug, user, { answer = false, depth } = {}) => {
+    const config = req.payload.collections[slug]?.config as JoinConfig | undefined
+    const id = user.id
+    if (!config || (typeof id !== 'string' && typeof id !== 'number')) {
+      return user
+    }
+    const fields = fieldsOf(req, slug)
+    // What a Local API call changes on the request it is given, on some Payload
+    // version: the locale and the fallback locale are worked out again, and the
+    // `depth` of the call is written into the query. A strategy runs before the
+    // request is answered, so all of it is put back.
+    const query = req.query as Record<string, unknown> | undefined
+    const kept = { fallbackLocale: req.fallbackLocale, locale: req.locale, query: query && { ...query }, user: req.user }
+    // The access of the request's user is asked. A strategy has not set it yet. A
+    // login and a refresh have, and that one is used: the user in their answer has
     // lost the fields it may not read of itself, which the access may go by.
-    const before = req.user
-    if (!before || String(before.id) !== String(user.id)) {
+    if (!kept.user || String(kept.user.id) !== String(id)) {
       req.user = user as PayloadRequest['user']
     }
-    // Newer Payload versions write the `depth` of a Local API call into the query of
-    // the request it is given. A strategy runs before the request is answered, so
-    // the `depth` the client asked for is put back.
-    const query = req.query as Record<string, unknown> | undefined
-    const asked = query && 'depth' in query ? { depth: query.depth } : undefined
     try {
-      await checkLists(req, config, [user], {}, true)
+      // Nothing to do where the user document holds of other documents only what
+      // this user reads whole.
+      if (await relationsStand(contextOf(req, false), fields, user)) {
+        return user
+      }
+      const own = (await req.payload.findByID({
+        id,
+        collection: slug,
+        depth,
+        disableErrors: true,
+        fallbackLocale: kept.fallbackLocale,
+        locale: kept.locale,
+        overrideAccess: false,
+        req,
+      } as never)) as null | Record<string, unknown>
+      if (answer && own) {
+        // What Payload adds to the user of a login beside the fields of the document.
+        const added = Object.fromEntries(Object.entries(user).filter(([key]) => !(key in own) && (key === 'collection' || key.startsWith('_'))))
+        return { ...own, ...added }
+      }
+      eachRelation(req, fields, user, own ?? undefined, (field, holder, reading) => {
+        const name = field.name as string
+        const has = reading !== undefined && name in reading
+        if (field.type === 'join') {
+          holder[name] = has ? reading[name] : { docs: [], hasNextPage: false }
+        } else if (field.type === 'richText') {
+          holder[name] = has ? reading[name] : richWithIDs(holder[name])
+        } else {
+          holder[name] = related(holder[name], has ? reading[name] : undefined)
+        }
+      })
+      return user
     } finally {
-      req.user = before
-      if (query) {
-        delete query.depth
-        Object.assign(query, asked)
+      req.user = kept.user
+      req.locale = kept.locale
+      req.fallbackLocale = kept.fallbackLocale
+      if (query && kept.query) {
+        for (const key of Object.keys(query)) {
+          delete query[key]
+        }
+        Object.assign(query, kept.query)
       }
     }
   }
@@ -1108,11 +1404,14 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       return result
     }
     const config = collection as unknown as JoinConfig
-    // Payload reads the user of a login and of a refreshed token from the database
-    // without access control, join lists included.
-    if (operation === 'login' || operation === 'refresh') {
-      if (isPlainObject(result.user)) {
-        await checkUser(req, config.slug, result.user)
+    // The user in the answer of a login, of a refreshed token and of a password that
+    // was set again. Older Payload versions read the last one without access control.
+    if (operation === 'login' || operation === 'refresh' || (operation as string) === 'resetPassword') {
+      const answered = result as { user?: unknown }
+      if (isPlainObject(answered.user)) {
+        const auth = (collection as { auth?: { depth?: number } }).auth
+        const depth = operation !== 'refresh' ? (args as { depth?: number }).depth : req.payloadAPI === 'GraphQL' ? 0 : auth?.depth
+        answered.user = await checkUser(req, config.slug, answered.user, { answer: true, depth })
       }
       return result
     }
@@ -1122,7 +1421,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
     }
     const docs = (operation === 'find' ? result.docs : [result]) as unknown[]
     if (Array.isArray(docs)) {
-      await checkLists(req, config, docs, query, false)
+      await checkLists(req, config, docs, query)
     }
     return result
   }
