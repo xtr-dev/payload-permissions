@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { Actor, TestApp } from './helpers/app.js'
 
-import { createActor, grant, ids, rest, severalInstances, startApp } from './helpers/app.js'
+import { createActor, grant, ids, rest, startApp } from './helpers/app.js'
 
 let app: TestApp
 let admin: Actor
@@ -284,7 +284,7 @@ describe('stored capabilities the code does not define', () => {
 })
 
 describe('the superAdmin option', () => {
-  it.skipIf(!severalInstances)('lets the named user pass every check and nobody else', async () => {
+  it('lets the named user pass every check and nobody else', async () => {
     const other = await startApp('core-super', {
       options: { superAdmin: ({ user }) => user.name === 'root' },
     })

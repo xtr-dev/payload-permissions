@@ -2,7 +2,11 @@
  * The TypeScript code blocks of README.md, in the order they appear there, so that the
  * type-check covers them. tests/recipes.spec.ts builds the configs and runs the grants.
  * The blocks of the pages in docs/ are in docs.ts, and the two React blocks in
- * client.tsx. When a block changes in the README, change it here too.
+ * reports/. When a block changes in the README, change it here too:
+ * tests/docBlocks.spec.ts fails when a block is not here whole and in order.
+ *
+ * A line that ends in `// not in the block` is code the copy needs around a fragment to
+ * be compiled. The comparison leaves those lines out.
  */
 import type { CollectionConfig, Config, Field, Payload, PayloadRequest } from 'payload'
 
@@ -11,26 +15,26 @@ import { definePermissions, permissionsPlugin } from '../../src/index.js'
 // --- The example under the introduction ----------------------------------------------
 
 /** The four fragments of the introduction's example, each where its comment says it goes. */
-export const introduction = () => {
+export const introduction = () => { // not in the block
   const perms = definePermissions({
     collections: { posts: ['read', 'create', 'update', 'delete'] },
     custom: ['reports:export'],
   })
 
-  const collection: Pick<CollectionConfig, 'access'> = {
+  const collection: Pick<CollectionConfig, 'access'> = { // not in the block
     // In a collection config: each operation checks its own capability, such as posts:update.
     access: perms.crud('posts'),
-  }
+  } // not in the block
 
-  const plugins = [
+  const plugins = [ // not in the block
     // In `plugins` of the Payload config. `*` is the wildcard: a holder passes every check.
     permissionsPlugin(perms, {
       systemRoles: [{ key: 'admin', label: 'Administrator', capabilities: ['*'], protected: true }],
       firstUserRole: 'admin',
     }),
-  ]
+  ] // not in the block
 
-  const endpoint = async (req: PayloadRequest): Promise<void> => {
+  const endpoint = async (req: PayloadRequest): Promise<void> => { // not in the block
     // In an endpoint, a hook or a job. A string that is not a capability does not compile.
     if (await perms.has(req, 'reports:export')) {
       // ...
@@ -71,8 +75,11 @@ export const Posts: CollectionConfig = {
 const Users: CollectionConfig = { slug: 'users', auth: true, fields: [] }
 const Media: CollectionConfig = { slug: 'media', fields: [], upload: true }
 
+/** Stands in for Payload's `buildConfig`, which wants a database and a secret as well. */
+const buildConfig = (config: Pick<Config, 'collections' | 'plugins'>) => config
+
 /** Step 5: the parts of `buildConfig({ ... })` that the step shows. */
-export const quickStart: Pick<Config, 'collections' | 'plugins'> = {
+export const quickStart = buildConfig({
   collections: [Users, Media, Posts],
   plugins: [
     permissionsPlugin(perms, {
@@ -85,23 +92,28 @@ export const quickStart: Pick<Config, 'collections' | 'plugins'> = {
       firstUserRole: 'admin',
     }),
   ],
-}
+})
 
 // --- Checking a capability ---------------------------------------------------------
-
-export const postsWithOpenRead: CollectionConfig['access'] = {
-  ...perms.crud('posts'),
-  // Everyone may read posts, logged in or not.
-  read: () => true,
-}
 
 export const exportReport = async (req: PayloadRequest): Promise<Response> => {
   if (!(await perms.has(req, 'reports:export'))) {
     return Response.json({ message: 'Not allowed' }, { status: 403 })
   }
-  // @ts-expect-error 'reports:exprt' is not a capability
-  await perms.has(req, 'reports:exprt')
   return Response.json({ rows: [] })
+}
+
+/** The sentence under the block: a misspelled capability does not compile. */
+export const misspelled = async (req: PayloadRequest): Promise<boolean> =>
+  // @ts-expect-error 'reports:exprt' is not a capability
+  perms.has(req, 'reports:exprt')
+
+export const postsWithOpenRead: Pick<CollectionConfig, 'access'> = {
+  access: {
+    ...perms.crud('posts'),
+    // Everyone may read posts, logged in or not.
+    read: () => true,
+  },
 }
 
 // --- Scoped grants -----------------------------------------------------------------
@@ -165,16 +177,19 @@ export const TeamPosts: CollectionConfig = {
 }
 
 /** Groups as holders: the membership field on the user, with access of the host's own. */
-export const teamsField: Field = {
-  name: 'teams',
-  type: 'relationship',
-  access: {
-    create: scoped.canField('permissions:manage-grants'),
-    update: scoped.canField('permissions:manage-grants'),
+const fieldsOfTheUser: Field[] = [
+  {
+    name: 'teams',
+    type: 'relationship',
+    access: {
+      create: scoped.canField('permissions:manage-grants'),
+      update: scoped.canField('permissions:manage-grants'),
+    },
+    hasMany: true,
+    relationTo: 'teams',
   },
-  hasMany: true,
-  relationTo: 'teams',
-}
+]
+export const teamsField = fieldsOfTheUser[0]
 
 export const scopedConfig: Pick<Config, 'collections' | 'plugins'> = {
   collections: [
@@ -264,23 +279,27 @@ export const checks = async (req: PayloadRequest, teamID: number | string, post:
 
 // --- Combining rules ---------------------------------------------------------------
 
-export const combined: CollectionConfig['access'] = {
-  // Anyone reads published posts. Holders of posts:read read the rest, within their scopes.
-  read: scoped.anyOf(() => ({ status: { equals: 'published' } }), scoped.can('posts:read')),
-  // Both must be true: the user holds the capability, and the post is not locked.
-  update: scoped.allOf(scoped.can('posts:update'), () => ({ locked: { not_equals: true } })),
+export const combined: Pick<CollectionConfig, 'access'> = {
+  access: {
+    // Anyone reads published posts. Holders of posts:read read the rest, within their scopes.
+    read: scoped.anyOf(() => ({ status: { equals: 'published' } }), scoped.can('posts:read')),
+    // Both must be true: the user holds the capability, and the post is not locked.
+    update: scoped.allOf(scoped.can('posts:update'), () => ({ locked: { not_equals: true } })),
+  },
 }
 
 // --- Admin panel and client-side checks (the two React blocks are in client.tsx) -----
 
-export const hiddenPosts: Pick<CollectionConfig, 'access' | 'admin' | 'slug'> = {
-  slug: 'posts',
-  access: {
-    ...scoped.crud('posts'), // the check
+export const hiddenPosts: Array<Pick<CollectionConfig, 'access' | 'admin' | 'slug'>> = [
+  {
+    slug: 'posts',
+    access: {
+      ...scoped.crud('posts'), // the check
+    },
+    // Hides the collection from the navigation. It does not protect anything.
+    admin: { hidden: scoped.hidden('posts:read') },
   },
-  // Hides the collection from the navigation. It does not protect anything.
-  admin: { hidden: scoped.hidden('posts:read') },
-}
+]
 
 /** `access.admin` on the admin panel's user collection decides who may open the panel. */
 export const whoMayOpenThePanel: CollectionConfig['access'] = {

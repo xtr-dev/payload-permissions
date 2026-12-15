@@ -49,10 +49,7 @@ const emptySnapshot: PermissionsSnapshot = {
 }
 
 /** The snapshot of somebody who holds nothing, used for anonymous visitors. */
-export const anonymousSnapshot = (scopeTypes: Record<string, string> = {}): PermissionsSnapshot => ({
-  ...emptySnapshot,
-  scopeTypes,
-})
+export const anonymousSnapshot = (): PermissionsSnapshot => ({ ...emptySnapshot, scopes: {}, scopeTypes: {} })
 
 const isSnapshot = (value: unknown): value is PermissionsSnapshot =>
   typeof value === 'object' &&

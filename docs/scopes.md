@@ -63,7 +63,9 @@ To make a grant in an organisation reach posts, give posts an `organisation` fie
 
 `*` in a grant means every capability within that grant's scope and nothing outside it.
 
-A holder who may update a document may also empty its `scopedBy` field. The document is then in no scope, and only users who hold the capability everywhere reach it.
+A holder who may update a document may take it out of a scope, also out of one where they hold nothing, as long as it stays in another. An update that leaves the document in no scope at all is refused unless the user holds `<slug>:update` everywhere: only such users reach a document without a scope. The message is `Taking this document out of every scope needs this capability everywhere: "<capability>".`
+
+A `scopedBy` field cannot be localized, and neither can the `userField` or `membersField` of a group. The plugin refuses such a config when it is built. With a value per locale, a document would be in one scope in English and in another in Dutch, and who may read or write it would depend on the locale of the request. A `userField` or `membersField` must also be a field at the top level of its document. A path into a group field, such as `profile.teams`, is refused.
 
 ## Nested folders
 
@@ -81,12 +83,15 @@ The create check refuses a create inside a sub-folder when the user's grant is o
 
 A scoped holder gets a `Where` on read, update and delete. Creating a document and moving one to another scope need a second check, because the data decides which scope the document lands in.
 
-- **Create.** A scoped holder may create a document when the data names at least one scope and they hold `<slug>:create` in every scope it names. A post without a `team` is refused, and so is a post with a team where they hold nothing. A scope does not have to come from the request body: the `defaultValue` of a `scopedBy` field counts, and so does the scope of the document that `POST /api/<slug>/<id>/duplicate` copies.
-- **Update.** If the data sets a `scopedBy` field, every value it adds must be a scope where the user holds `<slug>:update`. A scoped holder cannot move a document into a scope where they do not hold the capability. Repeating a scope the document is already in adds nothing, so saving a post of your team that also has an organisation where you hold nothing works. A bulk update that names such a scope writes the documents that are in it already and leaves the others alone.
+- **Create.** A scoped holder may create a document when the data names at least one scope and they hold `<slug>:create` in every scope it names. A post without a `team` is refused, and so is a post with a team where they hold nothing. A scope does not have to come from the request body: the `defaultValue` of a `scopedBy` field counts, and so does every scope of the document that a duplicate copies.
+- **Duplicate.** A duplicate is a create. The copy starts with the scopes of the copied document, and the data sent with the duplicate replaces the fields it names. The user must hold `<slug>:create` in every scope the copy ends up in. A user who can read a post of another team, through an organisation for instance, cannot copy it unless they also hold `posts:create` in that team, or send a `team` of their own with the duplicate.
+- **Update.** If the data sets a `scopedBy` field, every value it adds must be a scope where the user holds `<slug>:update`. A scoped holder cannot move a document into a scope where they do not hold the capability. Repeating a scope the document is already in adds nothing, so saving a post of your team that also has an organisation where you hold nothing works, and so does saving a document whose `scopedBy` field lists several teams of which you hold one, in any order. A bulk update that names such a scope writes the documents that are in it already and leaves the others alone. An update that names more than 20 scopes where the user holds nothing is refused whatever the document is in. The plugin stores the list as it was sent: a scope named twice is stored twice, and which forms of an id are accepted is the database adapter's validation.
 
-`perms.crud` and `perms.can` make these checks in the access function. The plugin also adds hooks to every collection with a `scopedBy` field, which make the checks again on the document itself, for two reasons. First, a collection whose access you wrote by hand cannot become a way to put a document in a scope where the user holds nothing. Second, Payload does not hand the incoming data to update access on every route: a bulk update on Payload 3.50.0 gets none, and a version restore never does. Restoring a version that would put the document in a scope where the user does not hold `<slug>:update` is refused by these hooks.
+`perms.crud` and `perms.can` make these checks in the access function. The plugin also adds hooks to every collection with a `scopedBy` field, which make the checks again on the document itself, for two reasons. First, a collection whose access you wrote by hand cannot become a way to put a document in a scope where the user holds nothing. Second, Payload does not hand the incoming data to update access on every route: a bulk update on Payload 3.67.0 gets none, and a version restore never does. Restoring a version that would put the document in a scope where the user does not hold `<slug>:update` is refused by these hooks.
 
-The hooks refuse with `403` and `You can only put this document in a scope where you hold "<capability>".` On create they are less strict than the access function: one scope where the user holds the capability is enough. They look at the document as it will be stored, with defaults filled in, which is why the access function leaves a create whose data names no scope to them.
+The two refuse with different messages. With `perms.crud` or `perms.can` the access function comes first, and the client gets `403` with Payload's own `You are not allowed to perform this action.` for a create or a move the request's data names. The hooks refuse with `403` and `You can only put this document in a scope where you hold this capability: "<capability>".` That is the message for what only they can see: a scope that comes from a field default or from a copied document, a restored version, and every refusal on a collection whose access you wrote yourself.
+
+The hooks apply the same rule as the access function: the capability in every scope. They look at the document as it will be stored, with defaults filled in and with the fields of a copied document, which is why the access function leaves a create whose data names no scope to them. A field default that adds a scope therefore counts: if every post gets a default organisation, a user needs `posts:create` in that organisation to create one.
 
 The access function and the hooks run only when access is not overridden. The access function sees the data as the client sent it, without field defaults. The hooks see the defaults too. A hook of yours that sets or changes a `scopedBy` field later in the operation, in `beforeChange` for instance, has to make its own check with `perms.has`.
 
@@ -104,16 +109,18 @@ A grant whose holder is a group gives every member of the group its roles and ca
 |---|---|---|
 | `userField` | A relationship field on the user that lists the user's groups | None. The field is on the user Payload loaded for the request |
 | `membersField` | A relationship field on the group that lists its users. It must point at one user collection | One query on the group collection |
-| `groupsOf` | Your own function, `({ user, payload, req? }) => ids`, that returns the ids of the user's groups | Whatever the function does. It is called once per request |
+| `groupsOf` | Your own function, `({ user, payload, req? }) => ids`, that returns the ids of the user's groups | Whatever the function does. It is called once per request and user |
 
 Rules for groups:
 
 - Granting to a group needs the same as granting to a user: `permissions:manage-grants` in the grant's scope, and every capability the grant contains.
 - A grant held by a group always has a scope. A group cannot hold a role everywhere, because those roles are fields on a user document.
-- The plugin does not guard the membership field. Whoever may write it can give a user what the group holds. Put access on it that is as strict as the grants the groups hold, for example `perms.canField('permissions:manage-grants')`.
+- Putting a user in a group gives them what the group holds, so the plugin judges it like writing the group's grants for that user. A write that adds a group to a user's `userField`, or a user to a group's `membersField`, needs `permissions:manage-grants` in the scope of every grant the group holds, and every capability those grants contain there. This holds on every route, also where Payload does not ask your field access: `first-register` creates the first account of a user collection from the body of a visitor's request.
+- A group that holds no grant can be joined by anybody your access rules let write the field, and a grant made to the group later reaches them. So the membership field still needs access of your own that says who may edit membership at all, for example `perms.canField('permissions:manage-grants')`.
+- With `groupsOf` the plugin does not know what your function reads. Guard those fields yourself, also against `first-register` on a second user collection: a `beforeValidate` hook that clears them when the request has no user does that.
 - Being a member of a group gives no rights over the group, not even reading its document. To let the members of a team read it, declare the collection under `scopes` as well and give the team a grant on itself, with `teams:read`. To let someone change the team or write grants for it, give them a grant in that scope.
 - A collection under `groups` gets capabilities only when it is also listed under `collections`.
-- Deleting a group deletes the grants it holds.
+- Deleting a group deletes the grants it holds. Moving a group to Payload's trash does not. A group with a `membersField` gives its members nothing while it is there, and taking it out is judged as putting every member in it. A group with a `userField` keeps giving its grants in the trash, because nothing reads the group document to find its members.
 - A user can read their own grants. They cannot read the grants their groups hold unless they manage grants in the scope. The capabilities still show in the user's `permissions` field and in `GET /api/permissions/me`.
 - `groupsOf` must answer for the `user` it receives, and not for `req.user`. When the plugin computes the `permissions` field of another user's document, `req` belongs to whoever is reading.
 
@@ -142,7 +149,7 @@ permissionsPlugin(scoped, {
 })
 ```
 
-`grantsFor` is called once per request, when the user's capabilities are worked out, and its result is merged with the stored grants. Unlike a stored grant, a grant from a resolver can also count everywhere. A grant it returns has:
+`grantsFor` is called once per request and user, when what the user holds is read, and its result is merged with the stored grants. Unlike a stored grant, a grant from a resolver can also count everywhere. A grant it returns has:
 
 | Property | Meaning |
 |---|---|

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { TestApp } from './helpers/app.js'
 
-import { rest, severalInstances, startApp } from './helpers/app.js'
+import { rest, startApp } from './helpers/app.js'
 
 type ID = number | string
 type Doc = { id: ID } & Record<string, any>
@@ -42,7 +42,7 @@ const onlyUser = async (running: TestApp, collection = 'users') => {
 const register = (running: TestApp, extra: object, collection = 'users') =>
   rest(running, 'POST', `/${collection}/first-register`, { body: { ...account, ...extra } })
 
-describe.skipIf(!severalInstances)('the first user of the admin panel\'s collection', () => {
+describe('the first user of the admin panel\'s collection', () => {
   it('gets the first-user role when the form leaves roles empty', async () => {
     const { app, roles } = await start()
     expect((await register(app, {})).status).toBe(200)

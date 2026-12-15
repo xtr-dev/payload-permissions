@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { Actor, TestApp } from './helpers/app.js'
 
-import { createActor, grant, severalInstances, startApp } from './helpers/app.js'
+import { createActor, grant, startApp } from './helpers/app.js'
 
 const TTL = 1500
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -20,7 +20,7 @@ describe('roles across instances', () => {
   })
   afterAll(() => app?.stop())
 
-  it.skipIf(!severalInstances)('stops honouring a capability removed from a role within the documented bound', async () => {
+  it('stops honouring a capability removed from a role within the documented bound', async () => {
     const other = await app.secondInstance()
     const onFirst = () => app.perms.has({ payload: app.payload, user: holder.user }, 'reports:export')
     const onOther = () => app.perms.has({ payload: other, user: holder.user }, 'reports:export')
@@ -44,7 +44,7 @@ describe('roles across instances', () => {
     expect(await onOther()).toBe(true)
   })
 
-  it.skipIf(!severalInstances)('applies a change to the user\'s own roles, capabilities and grants on the next request of every instance', async () => {
+  it('applies a change to the user\'s own roles, capabilities and grants on the next request of every instance', async () => {
     const other = await app.secondInstance()
     const user = await createActor(app, { capabilities: ['pages:read'], roles: ['reporter'] })
     const team = await app.payload.create({ collection: 'teams', data: { name: 'Cached' } })
@@ -87,7 +87,7 @@ describe('roles across instances', () => {
 })
 
 describe('roleCacheTtlMs: 0', () => {
-  it.skipIf(!severalInstances)('lets every request see a role change made on another instance', async () => {
+  it('lets every request see a role change made on another instance', async () => {
     const app = await startApp('cache-zero', { options: { roleCacheTtlMs: 0 } })
     try {
       const other = await app.secondInstance()

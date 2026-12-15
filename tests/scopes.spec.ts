@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { Actor, TestApp } from './helpers/app.js'
 
-import { createActor, grant, ids, rest, severalInstances, startApp } from './helpers/app.js'
+import { createActor, grant, ids, rest, startApp } from './helpers/app.js'
 
 type Doc = { id: number | string } & Record<string, any>
 
@@ -143,7 +143,7 @@ describe('writing within a scope', () => {
 })
 
 describe('the hooks on the scope fields', () => {
-  it.skipIf(!severalInstances)('refuse a create and a move outside the scope when the collection\'s own access lets them through', async () => {
+  it('refuse a create and a move outside the scope when the collection\'s own access lets them through', async () => {
     const lax = await startApp('scopes-lax', {
       // A mistake a host can make: update access on the create operation. Payload reads
       // the `Where` that a scoped holder gets from it as consent.
