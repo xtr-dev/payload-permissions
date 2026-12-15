@@ -43,6 +43,7 @@ type AnyField = {
   blockReferences?: unknown[]
   blocks?: Array<{ flattenedFields?: AnyField[] }>
   collection?: string | string[]
+  custom?: Record<string, unknown>
   flattenedFields?: AnyField[]
   hasMany?: boolean
   hidden?: boolean
@@ -52,6 +53,12 @@ type AnyField = {
   type: string
   virtual?: boolean | string
 }
+
+/**
+ * The key in the `custom` of a field by which the plugin marks a computed field of its
+ * own, so that the check of user documents leaves its value alone.
+ */
+export const OWN_COMPUTED_FIELD = 'payloadPermissionsComputed'
 
 /** One step of a path from a document into the documents it relates to: the collection it enters. */
 type Hop = { slug: string }
@@ -1153,9 +1160,20 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
   }
 
   /**
+   * Whether Payload or a hook computes the value of a field when a document is read,
+   * so that nothing of it is stored in the document: a field that stands for a field
+   * of a related document (`virtual: 'post.title'`) and a field with `virtual: true`.
+   * The plugin's own computed fields are left out: they say what the user of the
+   * document holds, whoever reads it.
+   */
+  const isComputed = (field: AnyField): boolean =>
+    field.virtual !== undefined && field.virtual !== false && field.custom?.[OWN_COMPUTED_FIELD] !== true
+
+  /**
    * Walks a document along its fields, into groups, named tabs and the rows of arrays
-   * and blocks, and calls `visit` for every field that can hold another document: a
-   * relationship, an upload, a join and a rich text. `other` is a second reading of the
+   * and blocks, and calls `visit` for every field whose value can come from another
+   * document: a relationship, an upload, a join, a rich text, and every computed field
+   * of any type, which is not walked into. `other` is a second reading of the
    * same document, walked alongside where it has the same parts. A row is matched by
    * its id, and by its place where rows have none.
    */
@@ -1171,7 +1189,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       if (!name || !(name in doc)) {
         continue
       }
-      if (field.type === 'relationship' || field.type === 'upload' || field.type === 'join' || field.type === 'richText') {
+      if (isComputed(field) || field.type === 'relationship' || field.type === 'upload' || field.type === 'join' || field.type === 'richText') {
         visit(field, doc, other)
         continue
       }
@@ -1269,21 +1287,57 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
   }
 
   /**
+   * Whether a computed field of a collection has the same value for the user of the
+   * request as for a read without access control. That is known only for a field that
+   * stands for a field of a related document, and then where the user reads all of
+   * every collection on the way and no field on the way has a read access of its own.
+   * What a hook computes for a field with `virtual: true` is not known here.
+   */
+  const computedStands = async (context: Context, slug: string, field: AnyField): Promise<boolean> => {
+    if (typeof field.virtual !== 'string') {
+      return false
+    }
+    const chains = chainsOf(context, slug, field.virtual)
+    if (chains.length === 0 || field.access?.read) {
+      return false
+    }
+    for (const chain of chains) {
+      if (chain.fields.some((step) => step.access?.read)) {
+        return false
+      }
+      for (const hop of chain.hops) {
+        if ((await readAccess(context, hop.slug)) !== true) {
+          return false
+        }
+      }
+    }
+    return true
+  }
+
+  /**
    * Whether everything a document holds of other documents is what the user of the
    * request reads whole: every document in a relationship, an upload or a join is of a
    * collection whose read access gives this user plain `true`, with every field
-   * readable, and so on for what those documents hold. A list of a join stands where
+   * readable, and so on for what those documents hold. A computed field stands as
+   * `computedStands` says. A list of a join stands where
    * the user reads all of the joined collections. Rich text that holds a document does
    * not stand: its fields are the editor's to know.
    *
    * Where this is so, a read under access control gives the same document, and the
    * read is left out. An administrator is the common case.
    */
-  const relationsStand = async (context: Context, fields: AnyField[], doc: Record<string, unknown>): Promise<boolean> => {
+  const relationsStand = async (context: Context, slug: string, doc: Record<string, unknown>): Promise<boolean> => {
+    const fields = fieldsOf(context.req, slug)
     const { req } = context
     const found: Array<{ field: AnyField; value: unknown }> = []
     eachRelation(req, fields, doc, undefined, (field, holder) => found.push({ field, value: holder[field.name as string] }))
     for (const { field, value } of found) {
+      if (isComputed(field)) {
+        if (value !== undefined && value !== null && !(await computedStands(context, slug, field))) {
+          return false
+        }
+        continue
+      }
       if (field.type === 'richText') {
         if (richHoldsDocument(value)) {
           return false
@@ -1302,12 +1356,12 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       } else {
         documents = documentsIn(value, single(field.relationTo))
       }
-      for (const { slug, doc: inner } of documents) {
-        if (!slug || (await readAccess(context, slug)) !== true) {
+      for (const { slug: related, doc: inner } of documents) {
+        if (!related || (await readAccess(context, related)) !== true) {
           return false
         }
-        const innerFields = fieldsOf(req, slug)
-        if (!(await fieldsReadable(req, innerFields, inner, inner)) || !(await relationsStand(context, innerFields, inner))) {
+        const innerFields = fieldsOf(req, related)
+        if (!(await fieldsReadable(req, innerFields, inner, inner)) || !(await relationsStand(context, related, inner))) {
           return false
         }
       }
@@ -1324,9 +1378,10 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
    * a login answers.
    *
    * So the user reads their own document here, under access control and at the same
-   * depth, and everything in the user document that comes from another document is
-   * taken from that reading: the documents in relationships and uploads, the lists of
-   * join fields and rich text. The user's own values stay as Payload read them, also
+   * depth, and everything in the user document that is not a stored value of the user
+   * itself is taken from that reading: the documents in relationships and uploads, the
+   * lists of join fields, rich text, and every computed field, which is dropped where
+   * the reading has none. The user's own values stay as Payload read them, also
    * the fields the user may not read of itself, because access functions go by them.
    * A relationship always keeps its id: it holds the document only where the user's
    * own reading holds it.
@@ -1356,7 +1411,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
     try {
       // Nothing to do where the user document holds of other documents only what
       // this user reads whole.
-      if (await relationsStand(contextOf(req, false), fields, user)) {
+      if (await relationsStand(contextOf(req, false), slug, user)) {
         return user
       }
       const own = (await req.payload.findByID({
@@ -1377,7 +1432,15 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       eachRelation(req, fields, user, own ?? undefined, (field, holder, reading) => {
         const name = field.name as string
         const has = reading !== undefined && name in reading
-        if (field.type === 'join') {
+        if (isComputed(field)) {
+          // Nothing of it is stored: the value is the one of the user's own reading,
+          // and there is none where that reading has none.
+          if (has) {
+            holder[name] = reading[name]
+          } else {
+            delete holder[name]
+          }
+        } else if (field.type === 'join') {
           holder[name] = has ? reading[name] : { docs: [], hasNextPage: false }
         } else if (field.type === 'richText') {
           holder[name] = has ? reading[name] : richWithIDs(holder[name])

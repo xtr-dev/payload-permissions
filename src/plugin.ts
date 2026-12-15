@@ -21,7 +21,7 @@ import type { Effective, GrantResolver, Permissions } from './permissions.js'
 
 import { defaultMessages } from './messages.js'
 import { relationID } from './permissions.js'
-import { queryGuard } from './queryGuard.js'
+import { OWN_COMPUTED_FIELD, queryGuard } from './queryGuard.js'
 import { anonymousSnapshot, MANAGE_GRANTS, MANAGE_ROLES, WILDCARD } from './snapshot.js'
 
 type DocumentID = number | string
@@ -1124,6 +1124,7 @@ export const permissionsPlugin =
       {
         name: fields.effective,
         type: 'json',
+        custom: { [OWN_COMPUTED_FIELD]: true },
         access: {
           create: () => false,
           read: selfOrManager(userCollection),
