@@ -6,7 +6,6 @@ import { BasePayload, buildConfig } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { definePermissions, permissionsPlugin } from '../src/index.js'
-import { severalInstances } from './helpers/app.js'
 import { Pages, perms, tenantPlugins } from './recipes/multiTenant.js'
 
 /**
@@ -119,7 +118,7 @@ describe('with @payloadcms/plugin-multi-tenant, set up in the two ways docs/reci
 
   // A second Payload instance in this process, which the MongoDB adapter of older
   // Payload versions cannot hold.
-  it.skipIf(!severalInstances)('enforce on a tenant collection replaces the tenant rule', async () => {
+  it('enforce on a tenant collection replaces the tenant rule', async () => {
     const enforced = definePermissions({ collections: { pages: ['read'] } })
     const payload = await new BasePayload().init({
       config: await buildConfig({

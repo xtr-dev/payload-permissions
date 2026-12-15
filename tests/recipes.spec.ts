@@ -120,7 +120,7 @@ describe('the examples of the README', () => {
       await expect(payload.update({ id: foreign.id, collection: 'posts', data: { title: 'x' }, ...(await as(lead)) })).rejects.toThrow(/not allowed/i)
       const created = await payload.create({ collection: 'posts', data: { team: team.id, title: 'Mine' }, ...(await as(lead)) })
       expect(created.title).toBe('Mine')
-      await expect(payload.create({ collection: 'posts', data: { title: 'Nowhere' }, ...(await as(lead)) })).rejects.toThrow(/where you hold "posts:create"/)
+      await expect(payload.create({ collection: 'posts', data: { title: 'Nowhere' }, ...(await as(lead)) })).rejects.toThrow(/where you hold this capability: "posts:create"/)
       await expect(payload.create({ collection: 'posts', data: { team: otherTeam.id, title: 'Elsewhere' }, ...(await as(lead)) })).rejects.toThrow(/not allowed/i)
       await expect(payload.update({ id: post.id, collection: 'posts', data: { team: otherTeam.id }, ...(await as(lead)) })).rejects.toThrow(/not allowed|where you hold/i)
       expect((await payload.findByID({ id: team.id, collection: 'teams', ...(await as(lead)) })).name).toBe('Web')

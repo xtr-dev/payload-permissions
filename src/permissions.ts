@@ -1,4 +1,4 @@
-import type { Access, AccessArgs, FieldAccess, Payload, PayloadRequest, Where } from 'payload'
+import type { Access, AccessArgs, CollectionSlug, FieldAccess, Payload, PayloadRequest, Where } from 'payload'
 
 import type { PermissionsSnapshot, SnapshotCheckOptions } from './snapshot.js'
 
@@ -247,6 +247,26 @@ export interface Effective {
   user: { collection: string; id: DocumentID } | null
 }
 
+/**
+ * What a user holds before the roles are looked up: the references to roles and the
+ * capabilities named next to them, from the user document, the stored grants and the
+ * grant resolvers. Reading it is what costs queries, so it is read once per request and
+ * turned into an `Effective` with whichever copy of the roles a check asks for.
+ */
+interface Holdings {
+  grants: Array<{
+    capabilities: string[]
+    /** How `roles` names its roles: stored grants by id, resolvers by key. */
+    roleNames: 'byId' | 'byKey'
+    roles: unknown
+    /** `null` for a grant that counts everywhere. */
+    scope: { collection: string; id: DocumentID } | null
+  }>
+  /** The `superAdmin` option accepted the user. Nothing else is read then. */
+  superAdmin: boolean
+  user: { collection: string; id: DocumentID } | null
+}
+
 interface NormalisedCollection {
   actions: readonly string[]
   scopeWriteChecks: boolean
@@ -292,6 +312,13 @@ const valueAtPath = (data: unknown, path: string): unknown =>
       data,
     )
 
+/**
+ * How many scopes an update may name where its user does not hold the capability. An
+ * update may repeat the scopes its document is in already, and each of those the user
+ * does not hold becomes a condition of the query that finds the document.
+ */
+const MAX_REPEATED_FOREIGN_SCOPES = 20
+
 const isRequest = (context: CheckContext): context is PayloadRequest =>
   'payloadAPI' in context || 'context' in context
 
@@ -306,6 +333,8 @@ export class Permissions<
 > {
   private binding?: PermissionsBinding
   private readonly catalogues = new WeakMap<Payload, CatalogueState>()
+  /** Per request (or per context object): user key to the holdings being read. */
+  private readonly holdings = new WeakMap<object, Map<string, Promise<Holdings>>>()
   private readonly known: Set<string>
   /** Per request (or per context object): user key to the effective set being computed. */
   private readonly memo = new WeakMap<object, Map<string, Promise<Effective>>>()
@@ -492,7 +521,9 @@ export class Permissions<
   forget(context: CheckContext): void {
     const holder = isRequest(context) ? context : (context.req ?? context)
     this.memo.delete(holder)
+    this.holdings.delete(holder)
     this.stored.delete(holder)
+
   }
 
   private catalogueState(payload: Payload): CatalogueState {
@@ -660,16 +691,16 @@ export class Permissions<
     return id === undefined ? undefined : { id, collection: this.scopeTypes[entries[0][0]] }
   }
 
-  private async compute(
-    payload: Payload,
-    rawUser: unknown,
-    req: PayloadRequest | undefined,
-    loadRoles: () => Promise<RoleCatalogue>,
-  ): Promise<Effective> {
+  /**
+   * Reads what the user holds from the user document, the stored grants and the grant
+   * resolvers, and asks the `superAdmin` option. This is the part of a check that
+   * costs queries and calls the host's functions.
+   */
+  private async gather(payload: Payload, rawUser: unknown, req: PayloadRequest | undefined): Promise<Holdings> {
     const binding = this.bound
-    const effective: Effective = { global: new Set(), scoped: new Map(), superUser: false, user: null }
+    const holdings: Holdings = { grants: [], superAdmin: false, user: null }
     if (typeof rawUser !== 'object' || rawUser === null) {
-      return effective
+      return holdings
     }
     const user = rawUser as Record<string, unknown>
     const id = relationID(user.id)
@@ -683,22 +714,14 @@ export class Permissions<
           ? binding.userCollections[0]
           : undefined
     if (id === undefined || !collection || !binding.userCollections.includes(collection)) {
-      return effective
+      return holdings
     }
-    effective.user = { id, collection }
+    holdings.user = { id, collection }
 
     if (binding.superAdmin && (await binding.superAdmin({ payload, req, user })) === true) {
-      effective.superUser = true
-      effective.global.add(WILDCARD)
-      return effective
+      holdings.superAdmin = true
+      return holdings
     }
-
-    const catalogue = await loadRoles()
-    const roleCapabilities = (keysOrIds: unknown, by: 'byId' | 'byKey'): string[] =>
-      (Array.isArray(keysOrIds) ? keysOrIds : []).flatMap((entry) => {
-        const lookup = by === 'byId' ? relationID(entry) : entry
-        return catalogue[by].get(String(lookup))?.capabilities ?? []
-      })
 
     // Capabilities named outside a role: on the user, on a grant, by a resolver. Those
     // the code does not define grant nothing (`addGrant` leaves them out) and are
@@ -713,8 +736,12 @@ export class Permissions<
       return list
     }
 
-    this.addGrant(effective, null, roleCapabilities(user[binding.fields.roles], 'byId'))
-    this.addGrant(effective, null, named(user[binding.fields.capabilities], `user ${collection}/${String(id)}`))
+    holdings.grants.push({
+      capabilities: named(user[binding.fields.capabilities], `user ${collection}/${String(id)}`),
+      roleNames: 'byId',
+      roles: user[binding.fields.roles],
+      scope: null,
+    })
 
     if (binding.grantsSlug) {
       // The holders whose grants count for this user: the user, and every group they
@@ -749,10 +776,12 @@ export class Permissions<
         if (typeof scope?.relationTo !== 'string' || scopeID === undefined) {
           continue
         }
-        this.addGrant(effective, { id: scopeID, collection: scope.relationTo }, [
-          ...roleCapabilities(doc.roles, 'byId'),
-          ...named(doc.capabilities, `grant ${binding.grantsSlug}/${String(doc.id)}`),
-        ])
+        holdings.grants.push({
+          capabilities: named(doc.capabilities, `grant ${binding.grantsSlug}/${String(doc.id)}`),
+          roleNames: 'byId',
+          roles: doc.roles,
+          scope: { id: scopeID, collection: scope.relationTo },
+        })
       }
     }
 
@@ -765,13 +794,36 @@ export class Permissions<
         if (scope === undefined) {
           continue
         }
-        this.addGrant(effective, scope, [
-          ...roleCapabilities(grant.roles, 'byKey'),
-          ...named(grant.capabilities, source),
-        ])
+        holdings.grants.push({
+          capabilities: named(grant.capabilities, source),
+          roleNames: 'byKey',
+          roles: grant.roles,
+          scope,
+        })
       }
     }
+    return holdings
+  }
 
+  /** Turns holdings into capabilities, with the given copy of the roles. */
+  private async resolve(holdings: Holdings, loadRoles: () => Promise<RoleCatalogue>): Promise<Effective> {
+    const effective: Effective = { global: new Set(), scoped: new Map(), superUser: false, user: holdings.user }
+    if (holdings.superAdmin) {
+      effective.superUser = true
+      effective.global.add(WILDCARD)
+      return effective
+    }
+    if (!holdings.user) {
+      return effective
+    }
+    const catalogue = await loadRoles()
+    for (const grant of holdings.grants) {
+      const ofRoles = (Array.isArray(grant.roles) ? grant.roles : []).flatMap((entry) => {
+        const lookup = grant.roleNames === 'byId' ? relationID(entry) : entry
+        return catalogue[grant.roleNames].get(String(lookup))?.capabilities ?? []
+      })
+      this.addGrant(effective, grant.scope, [...ofRoles, ...grant.capabilities])
+    }
     effective.superUser = effective.global.has(WILDCARD)
     return effective
   }
@@ -868,11 +920,27 @@ export class Permissions<
     const key = options.stored || memo.has(storedKey) ? storedKey : `copy:${userKey}`
     let pending = memo.get(key)
     if (!pending) {
-      pending = this.compute(
-        context.payload,
-        context.user,
-        req,
-        key === storedKey ? () => this.storedRoles(context) : () => this.roles(context.payload, req),
+      // The holdings are read once for the request and its user. An answer from the
+      // stored roles and one from the instance's copy differ only in the roles.
+      let byHolder = this.holdings.get(holder)
+      if (!byHolder) {
+        byHolder = new Map()
+        this.holdings.set(holder, byHolder)
+      }
+      const read = byHolder
+      let holdings = read.get(userKey)
+      if (!holdings) {
+        holdings = this.gather(context.payload, context.user, req)
+        read.set(userKey, holdings)
+        // A failed read must not be remembered: the next check should try again.
+        holdings.catch(() => read.delete(userKey))
+      }
+      const gathered = holdings
+      pending = gathered.then((held) =>
+        this.resolve(
+          held,
+          key === storedKey ? () => this.storedRoles(context) : () => this.roles(context.payload, req),
+        ),
       )
       memo.set(key, pending)
       // A failed load must not be remembered: the next check should try again.
@@ -987,16 +1055,15 @@ export class Permissions<
   /**
    * Whether the user may create a document with this data: a global holder always, a
    * scoped holder when the data names at least one scope and they hold the capability
-   * in every scope it names. `strict: false` is the form for data that hooks may have
-   * added scopes to: holding the capability in one of them is enough.
+   * in every scope it names.
+   *
+   * The plugin asks this twice for a create: in create access, of the data the client
+   * sent, and in a hook, of the document as it will be stored. The second answer is
+   * as strict as the first. A field default or, on a duplicate, the copied document
+   * can add a scope that the client did not name, and the new document must not land
+   * in a scope where its creator may not create.
    */
-  createAllowed(
-    effective: Effective,
-    capability: string,
-    slug: string | undefined,
-    data: unknown,
-    strict = true,
-  ): boolean {
+  createAllowed(effective: Effective, capability: string, slug: string | undefined, data: unknown): boolean {
     if (!effective.user) {
       return false
     }
@@ -1010,7 +1077,7 @@ export class Permissions<
     if (named.length === 0) {
       return false
     }
-    return strict ? named.every((scope) => scope.held) : named.some((scope) => scope.held)
+    return named.every((scope) => scope.held)
   }
 
   // ---------------------------------------------------------------------------------
@@ -1046,7 +1113,7 @@ export class Permissions<
   }
 
   private scopedAccess(capability: string, slug: string | undefined, versions: boolean): Access {
-    return async ({ data, req }: AccessArgs) => {
+    return async ({ id, data, req }: AccessArgs) => {
       const effective = await this.effective(req, { stored: this.decidesWrites(capability) })
       if (!effective.user) {
         return false
@@ -1067,14 +1134,45 @@ export class Permissions<
       // unchanged scope fields all the time (the admin panel saves the whole
       // document), so the answer cannot simply be "refused".
       //
-      // The stored document is not at hand here, and for a bulk update there are many.
-      // The constraint therefore says it: only documents that already carry each such
-      // scope in the same field match, so the write reaches no document it would move.
       const foreign = data && !versions ? this.namedScopes(effective, capability, slug, data).filter((scope) => !scope.held) : []
       if (foreign.length === 0) {
         return where
       }
-      return { and: [where, ...foreign.map(({ id, field }) => ({ [field]: { in: [id] } }))] }
+      // A request could name thousands of such scopes. No document a user works on is
+      // in that many scopes they hold nothing in, so past the limit the answer is a
+      // plain refusal, which costs no query.
+      if (foreign.length > MAX_REPEATED_FOREIGN_SCOPES) {
+        return false
+      }
+      // For an update of one document, the stored document says whether it carries
+      // each such scope in the same field already.
+      if (id !== undefined && id !== null) {
+        const stored = await req.payload.findByID({
+          id,
+          collection: slug,
+          depth: 0,
+          disableErrors: true,
+          overrideAccess: true,
+          req,
+          // A document in the trash is updated by the write that takes it out.
+          trash: true,
+        } as Parameters<typeof req.payload.findByID>[0])
+        const carried =
+          stored && foreign.every((scope) => relationIDs(valueAtPath(stored, scope.field)).map(String).includes(String(scope.id)))
+        return carried ? where : false
+      }
+      // A bulk update names no document, and the plugin's own check on the scope
+      // fields then judges each document it reaches against what that document holds.
+      const collection = this.collections.get(slug)
+      if (collection?.scopeWriteChecks && capability === `${slug}:update` && collection.actions.includes('update')) {
+        return where
+      }
+      // Without that check the constraint has to say it: only documents that already
+      // carry each such scope match, so the write reaches no document it would move.
+      // Each scope is one more condition. For a field with many values the SQL adapters
+      // of newer Payload versions ask all conditions of one stored value, so two of
+      // them match no document there and the update is refused: the safe side.
+      return { and: [where, ...foreign.map(({ id: scope, field }) => ({ [field]: { in: [scope] } }))] }
     }
   }
 

@@ -44,7 +44,19 @@ The MongoDB URL needs `replicaSet`: without it Payload's adapter turns transacti
 
 The README is also the page on npmjs.com and on the manual site, so it links to files in this repository with absolute URLs (`https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md`). The pages in `docs/` are for users of the plugin, except `docs/DESIGN.md`, which is for maintainers and reviewers.
 
-Every TypeScript code block in the README and in `docs/` has a copy in `tests/recipes/` that `pnpm typecheck` compiles. Change a block and its copy together: `tests/docBlocks.spec.ts` fails when a line of a block is in none of the copies.
+Every TypeScript code block in the README, in this file and in `docs/` has a copy in `tests/recipes/` that `pnpm typecheck` compiles. Change a block and its copy together. `tests/docBlocks.spec.ts` fails unless one file under `tests/recipes/` holds the whole block: its lines in the same order with nothing between them, and every name it imports. It compares blocks fenced as `ts`, `tsx` or `typescript`. A block inside a quote is compared like any other.
+
+A block that imports from a file of the reader's own project, such as `'../permissions'`, starts with a comment that names the file it is written for, such as `// src/collections/Posts.ts`. The test works out where the import leads from there, and fails unless that is one of the files listed as `projectFiles` in `tests/helpers/docBlocks.ts`. Add a file to that list when a page tells the reader to make it.
+
+The comparison allows what a fragment needs:
+
+- Indentation, blank lines and a comma at the end of a line are not compared.
+- A block imports `@xtr-dev/payload-permissions`, and its copy imports `src/`.
+- A block may show a call on its own (`permissionsPlugin(perms, {`) where the copy gives the result a name (`export const plugin = permissionsPlugin(perms, {`).
+- A line `// ...` in a block stands for lines it leaves out.
+- A line of a copy that ends in `// not in the block` is left out of the comparison. Use it for the function a fragment is written in.
+
+It does not catch a first or last line removed from a block when the rest still has its brackets in pairs, because the rest is then still code of the copy.
 
 | Copy in `tests/recipes/` | Blocks of |
 |---|---|

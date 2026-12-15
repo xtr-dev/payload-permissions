@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { Actor, TestApp } from './helpers/app.js'
 
-import { createActor, grant, rest, severalInstances, startApp } from './helpers/app.js'
+import { createActor, grant, rest, startApp } from './helpers/app.js'
 
 type ID = number | string
 type Doc = { id: ID } & Record<string, any>
@@ -19,7 +19,7 @@ type Doc = { id: ID } & Record<string, any>
  * server would, and then writes through the first one, whose copy is still the old one
  * (the TTL is a minute). Each write must be judged by the roles as they are stored.
  */
-describe.skipIf(!severalInstances)('guards on permission data, after a role changed on another instance', () => {
+describe('guards on permission data, after a role changed on another instance', () => {
   let app: TestApp
   let other: Payload
   let counter = 0
