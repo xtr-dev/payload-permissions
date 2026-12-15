@@ -1,0 +1,290 @@
+{
+  "$schema": "https://unpkg.com/@xtr-dev/changelog/schema/versions.schema.json",
+  "schemaVersion": 2,
+  "versions": [
+    {
+      "version": "0.1.0",
+      "date": "2026-12-15",
+      "commit": "6e2b96f",
+      "breaking": false,
+      "groups": {
+        "features": [
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "group holders, scoped guards and the test suites",
+            "commit": "36087f7",
+            "hash": "36087f7fc0842044693212537b32f36e2288baec",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "capabilities, roles and scoped grants for Payload",
+            "commit": "669e5a7",
+            "hash": "669e5a7377bb771808dd6ed7646b9cc4827a535c",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "only Payload's own hasAPIKey field counts as the user's own value (#30)",
+            "commit": "6e2b96f",
+            "hash": "6e2b96f42702e8c73c3e410ca87d7b2cb7ab040d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "no second read of the user for Payload's own hasAPIKey field (#29)",
+            "commit": "95cc7a9",
+            "hash": "95cc7a920314500a376dfb2092d01c38e8af830c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "computed fields of a user document come from the user's own reading (#28)",
+            "commit": "248418d",
+            "hash": "248418d8a4af4d4774035594e67985dfe15024f9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "user documents hold of other documents only what the user reads (#27)",
+            "commit": "2a20bf3",
+            "hash": "2a20bf380ed07d75782ff5000bf97413e4932a63",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "check the join lists of the user document in login, refresh and the user of a request (#26)",
+            "commit": "dad34df",
+            "hash": "dad34dff2a49f6e7d619870cdf642ba8a2ca7990",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "refuse a filter through a partly readable collection, and check join lists after the read (#25)",
+            "commit": "bafdf5e",
+            "hash": "bafdf5e7016085868895a39003c5151f752d1491",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "answer only queries the plugin has judged, and require Payload 3.67 (#24)",
+            "commit": "65d4cda",
+            "hash": "65d4cda71faa1f168d39e59d846df21591cd4e4c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "judge group membership, guard queries, and tighten trash and scope lists (#23)",
+            "commit": "f12fe94",
+            "hash": "f12fe943b343ddaa6bcb4855297885ec28c60284",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "close the findings of the confirming review (#22)",
+            "commit": "f162060",
+            "hash": "f1620606311f406005933cac4407b5de5c7e174c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "apply the documentation reviews, and reword the texts the plugin shows (#10)",
+            "commit": "d2f90bc",
+            "hash": "d2f90bc5ed40e332af0896ef69cbf964c35ceb1c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "show capability lists as text in list views and whole names in the picker (#9)",
+            "commit": "fa3161f",
+            "hash": "fa3161f829840617a15e835a556e7cbe386b3e32",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "scoped creators can create from the admin panel, and four smaller findings (#7)",
+            "commit": "412bc10",
+            "hash": "412bc1016d8cb484b6d257d0bdd76350248606e6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "let an update repeat the scopes its document is already in (#6)",
+            "commit": "103f03f",
+            "hash": "103f03f4132a95f63a83fd54408f7b2e441b4eff",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "always give the first admin-panel user the first-user role (#5)",
+            "commit": "2ef480b",
+            "hash": "2ef480bfe3bc3359cdf9246d0e6737b055ea8906",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "refuse undeclared actions in perms.crud and enforce (#4)",
+            "commit": "b5deaaa",
+            "hash": "b5deaaa9220b648b69590812f2081237df6a0324",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "require Payload 3.50, where a version restore runs the write rules (#3)",
+            "commit": "1374e1f",
+            "hash": "1374e1ff7d61f9a0b42a0454c153b89a9eb6306a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "decide writes to roles and grants from the stored roles (#2)",
+            "commit": "f730081",
+            "hash": "f73008186202cada778e5b60bf257c0abbd1fbaf",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "close the bypasses found in review",
+            "commit": "f052ca6",
+            "hash": "f052ca6fd8715b4d392de2de50608ff7e7f47857",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "check moves in a hook, delete grants only after a real delete, need Payload 3.41",
+            "commit": "6997e41",
+            "hash": "6997e412faf31f81e3c083a8c52ed15be7377894",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "build",
+            "scope": null,
+            "description": "require Node.js ^22.23.5, ^24.22.3 or >=26.13.1 (#14)",
+            "commit": "2db0f6f",
+            "hash": "2db0f6f74d8a72fe96e77197249c3cde9578a876",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "deps",
+            "description": "clear the open Dependabot alerts and move to vitest 5 on Node 22 (#13)",
+            "commit": "ff26c8b",
+            "hash": "ff26c8b5d26419090b8855eeb07809ae6a3c7eb1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": null,
+            "description": "give pr.yml no default token permissions and add Dependabot configuration (#11)",
+            "commit": "35404a6",
+            "hash": "35404a669e5689a344594895c4ad804409a137d9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "bring the README up to the family standard (#1)",
+            "commit": "ec7cbb5",
+            "hash": "ec7cbb575ff515241d0544d5895f33e921a32910",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "explain public sign-up and test host sign-up endpoints",
+            "commit": "bbfa26f",
+            "hash": "bbfa26f0237b1a0ab7323bc0218ad6a5b98fc806",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "say what the second check context is for",
+            "commit": "8ea5612",
+            "hash": "8ea5612a2e47f1bddfe7ed7ebb7dd6166f60e7ec",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": null,
+            "description": "skip tests that need a second instance where the MongoDB adapter allows one",
+            "commit": "8878866",
+            "hash": "88788669eee4595d0d50754c57c26b3a29d56645",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "README, contributing guide and the design of groups and containers",
+            "commit": "adebfa5",
+            "hash": "adebfa501e3dcb28d8a58eb803fe76b6baa80baf",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "dev app, sibling recipes, workflows, knip and the packed-exports check",
+            "commit": "e100cd0",
+            "hash": "e100cd0761e594b1203ed3af5f1b3476198a2120",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 {
   "name": "@xtr-dev/payload-permissions",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Access control for Payload CMS 3 with roles edited in the admin panel: capabilities defined in code, and grants per team, workspace or single document",
   "license": "MIT",
   "author": "xtr.dev",
