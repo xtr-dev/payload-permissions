@@ -47,6 +47,7 @@ type AnyField = {
   flattenedFields?: AnyField[]
   hasMany?: boolean
   hidden?: boolean
+  hooks?: { afterRead?: unknown[] }
   localized?: boolean
   name?: string
   relationTo?: string | string[]
@@ -1160,14 +1161,22 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
   }
 
   /**
-   * Whether Payload or a hook computes the value of a field when a document is read,
-   * so that nothing of it is stored in the document: a field that stands for a field
-   * of a related document (`virtual: 'post.title'`) and a field with `virtual: true`.
-   * The plugin's own computed fields are left out: they say what the user of the
-   * document holds, whoever reads it.
+   * Whether a field is the `hasAPIKey` that newer Payload versions add to a collection
+   * with API keys. It is computed, but from the stored key of the same user and by
+   * Payload itself, with no hook, so it is one of the user's own values.
+   */
+  const isPayloadsKeyFlag = (field: AnyField): boolean =>
+    field.name === 'hasAPIKey' && field.type === 'checkbox' && field.virtual === true && !field.hooks?.afterRead?.length
+
+  /**
+   * Whether Payload or a hook computes the value of a field when a document is read
+   * from something that is not stored in that document: a field that stands for a
+   * field of a related document (`virtual: 'post.title'`) and a field with
+   * `virtual: true`. Left out are the plugin's own computed fields, which say what the
+   * user of the document holds, whoever reads it, and Payload's `hasAPIKey`.
    */
   const isComputed = (field: AnyField): boolean =>
-    field.virtual !== undefined && field.virtual !== false && field.custom?.[OWN_COMPUTED_FIELD] !== true
+    field.virtual !== undefined && field.virtual !== false && field.custom?.[OWN_COMPUTED_FIELD] !== true && !isPayloadsKeyFlag(field)
 
   /**
    * Walks a document along its fields, into groups, named tabs and the rows of arrays
