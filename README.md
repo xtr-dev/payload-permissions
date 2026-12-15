@@ -727,6 +727,7 @@ Changing a slug, a field name or `userCollections` changes the database schema. 
 - **Checks are not transactions.** A write is checked against what is stored at that moment. Two requests that arrive together can both pass a check that only one of them would pass after the other, such as two `first-register` calls on an empty collection, which Payload itself lets through.
 - **A document cannot be left without a scope by a scoped holder.** An update that empties every `scopedBy` field needs the update capability everywhere. Removing one scope of several is allowed, also one where the user holds nothing.
 - **No push between servers when a role changes.** The delay is at most `roleCacheTtlMs`. See [Caching](#caching).
+- **Payload 3.67.0 with MongoDB stores computed values in block rows.** A field with `virtual: 'favorite.secret'` inside a block row has its value written into the stored document on that version and database. A reader who may not read `secret` then gets the stored value, also in `req.user`. This is Payload, with or without the plugin, and Payload 3.96.0 does not do it. On the older version, keep such fields out of block rows or put field read access on the computed field itself.
 - **No capabilities for collections or globals you did not list.**
 - **No migration from an existing role field.** Give your users roles in a script of your own.
 - **A hook of yours that sets a `scopedBy` field after validation**, in `beforeChange` for instance, runs after the plugin's checks. Check with `perms.has` in such a hook.

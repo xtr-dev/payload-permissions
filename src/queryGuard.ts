@@ -1160,13 +1160,45 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
     return own?.flattenedFields ?? shared?.flattenedFields ?? []
   }
 
+  /** Per Payload instance, the `hasAPIKey` fields that Payload itself added to collections with API keys. */
+  const keyFlags = new WeakMap<object, Set<AnyField>>()
+
   /**
    * Whether a field is the `hasAPIKey` that newer Payload versions add to a collection
    * with API keys. It is computed, but from the stored key of the same user and by
-   * Payload itself, with no hook, so it is one of the user's own values.
+   * Payload itself, with no hook, so it is one of the user's own values. Payload does
+   * not export the field, so it is recognised by where it is and how it looks: at the
+   * top of a collection with `auth.useAPIKey`, a checkbox with `virtual: true`, no hook,
+   * read access of its own and no admin component, which is how Payload builds it. A
+   * field of that name anywhere else is a computed field like any other.
    */
-  const isPayloadsKeyFlag = (field: AnyField): boolean =>
-    field.name === 'hasAPIKey' && field.type === 'checkbox' && field.virtual === true && !field.hooks?.afterRead?.length
+  const isPayloadsKeyFlag = (req: PayloadRequest, field: AnyField): boolean => {
+    let flags = keyFlags.get(req.payload)
+    if (!flags) {
+      flags = new Set()
+      for (const collection of Object.values(req.payload.collections)) {
+        const config = collection.config as unknown as { auth?: { useAPIKey?: boolean }; flattenedFields?: AnyField[] }
+        if (config.auth?.useAPIKey !== true) {
+          continue
+        }
+        for (const candidate of config.flattenedFields ?? []) {
+          const shape = candidate as { access?: { read?: unknown }; admin?: { components?: { Field?: unknown } } } & AnyField
+          if (
+            shape.name === 'hasAPIKey' &&
+            shape.type === 'checkbox' &&
+            shape.virtual === true &&
+            !shape.hooks?.afterRead?.length &&
+            typeof shape.access?.read === 'function' &&
+            shape.admin?.components?.Field === false
+          ) {
+            flags.add(candidate)
+          }
+        }
+      }
+      keyFlags.set(req.payload, flags)
+    }
+    return flags.has(field)
+  }
 
   /**
    * Whether Payload or a hook computes the value of a field when a document is read
@@ -1175,8 +1207,8 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
    * `virtual: true`. Left out are the plugin's own computed fields, which say what the
    * user of the document holds, whoever reads it, and Payload's `hasAPIKey`.
    */
-  const isComputed = (field: AnyField): boolean =>
-    field.virtual !== undefined && field.virtual !== false && field.custom?.[OWN_COMPUTED_FIELD] !== true && !isPayloadsKeyFlag(field)
+  const isComputed = (req: PayloadRequest, field: AnyField): boolean =>
+    field.virtual !== undefined && field.virtual !== false && field.custom?.[OWN_COMPUTED_FIELD] !== true && !isPayloadsKeyFlag(req, field)
 
   /**
    * Walks a document along its fields, into groups, named tabs and the rows of arrays
@@ -1198,7 +1230,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       if (!name || !(name in doc)) {
         continue
       }
-      if (isComputed(field) || field.type === 'relationship' || field.type === 'upload' || field.type === 'join' || field.type === 'richText') {
+      if (isComputed(req, field) || field.type === 'relationship' || field.type === 'upload' || field.type === 'join' || field.type === 'richText') {
         visit(field, doc, other)
         continue
       }
@@ -1341,7 +1373,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
     const found: Array<{ field: AnyField; value: unknown }> = []
     eachRelation(req, fields, doc, undefined, (field, holder) => found.push({ field, value: holder[field.name as string] }))
     for (const { field, value } of found) {
-      if (isComputed(field)) {
+      if (isComputed(req, field)) {
         if (value !== undefined && value !== null && !(await computedStands(context, slug, field))) {
           return false
         }
@@ -1441,7 +1473,7 @@ export const queryGuard = (options: QueryGuardOptions = {}): QueryGuard => {
       eachRelation(req, fields, user, own ?? undefined, (field, holder, reading) => {
         const name = field.name as string
         const has = reading !== undefined && name in reading
-        if (isComputed(field)) {
+        if (isComputed(req, field)) {
           // Nothing of it is stored: the value is the one of the user's own reading,
           // and there is none where that reading has none.
           if (has) {

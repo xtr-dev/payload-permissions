@@ -1,4 +1,4 @@
-import type { CollectionConfig, Field } from 'payload'
+import type { CollectionAfterReadHook, CollectionConfig, Field } from 'payload'
 
 import { lexicalEditor } from '@payloadcms/richtext-lexical'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -108,10 +108,27 @@ const computedFields = (): Field[] => [
     },
     virtual: true,
   },
+  // A field of the host with the name and the shape of the `hasAPIKey` that Payload adds
+  // to a collection with API keys. The users here have no API keys, so it is a computed
+  // field like any other. `fillKeyFlag` fills it.
+  { name: 'hasAPIKey', type: 'checkbox', virtual: true },
 ]
 
+/**
+ * A hook of the user collection that fills `hasAPIKey` from the user's card when a read
+ * has no user, which is how Payload reads the user of a request.
+ */
+const fillKeyFlag: CollectionAfterReadHook = async ({ doc, req }) => {
+  const id = (doc?.card as { id?: unknown } | undefined)?.id ?? doc?.card
+  if (id !== undefined && id !== null && !req.user) {
+    const card = await req.payload.findByID({ id: id as number, collection: 'cards', depth: 0, disableErrors: true, overrideAccess: true })
+    doc.hasAPIKey = (card as { label?: string } | null)?.label ?? null
+  }
+  return doc
+}
+
 /** The names of the computed fields at the top of a user document. */
-const COMPUTED_NAMES = ['cardLabel', 'cardSecret', 'cardsLabels', 'cardsSecrets', 'pubSecret', 'cardByHook']
+const COMPUTED_NAMES = ['cardLabel', 'cardSecret', 'cardsLabels', 'cardsSecrets', 'pubSecret', 'cardByHook', 'hasAPIKey']
 
 /** The names of those fields at the top of a user document. */
 const RELATION_NAMES = [
@@ -175,6 +192,7 @@ describe.each([
               ...collection,
               auth: { ...(typeof collection.auth === 'object' ? collection.auth : {}), ...(authDepth === undefined ? {} : { depth: authDepth }) },
               fields: [...collection.fields, ...relationFields()],
+              hooks: { ...collection.hooks, afterRead: [...(collection.hooks?.afterRead ?? []), fillKeyFlag] },
             }
           }
           return collection
