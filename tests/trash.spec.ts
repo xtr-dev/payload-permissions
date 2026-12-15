@@ -185,6 +185,19 @@ describe('a deletedAt that is not a date', () => {
   const refusal = 'deletedAt must be a date and time in ISO 8601 form, or null to take the document out of the trash.'
   // The last four are dates to JavaScript, and the databases store different things for them.
   const odd: unknown[] = [0, 1, '', ' ', 'soon', false, true, [], {}, '0', '2020', '2020-01-01', 'December 17, 2026']
+  // Whole dates and times in form that do not exist. JavaScript reads the first four
+  // as a later moment, and PostgreSQL answers each of them with an error.
+  odd.push(
+    '2026-02-30T10:00:00.000Z',
+    '2025-02-29T10:00:00.000Z',
+    '2026-04-31T10:00:00Z',
+    '2026-01-01T24:00:00Z',
+    '2026-13-01T10:00:00Z',
+    '2026-01-00T10:00:00Z',
+    '2026-01-01T10:60:00Z',
+    '0000-01-01T00:00:00Z',
+    '2026-01-01T00:00:00+23:59',
+  )
   /** The value as the database has it, read without any hook. */
   const raw = async (collection: string, id: ID): Promise<unknown> => {
     const row = await app.payload.db.findOne<Doc>({ collection, where: { id: { equals: id } } } as never)

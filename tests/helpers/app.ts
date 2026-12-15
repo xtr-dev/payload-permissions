@@ -1,4 +1,4 @@
-import type { CollectionConfig, Config, Payload, SanitizedConfig } from 'payload'
+import type { CollectionConfig, Config, Payload, Plugin, SanitizedConfig } from 'payload'
 
 import { GRAPHQL_POST } from '@payloadcms/next/routes'
 import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
@@ -63,7 +63,8 @@ const indexesBuilt = async (payload: Payload): Promise<void> => {
 /**
  * Starts an app with a permission model and collections of the test's own, on an empty
  * database of the selected adapter. `extra` is spread into the Payload config, for
- * settings such as `localization`.
+ * settings such as `localization`. `later` are plugins listed after the permissions
+ * plugin.
  */
 export const startCustom = async <TPerms extends Permissions<any, any, any>>(
   name: string,
@@ -71,12 +72,14 @@ export const startCustom = async <TPerms extends Permissions<any, any, any>>(
   collections: CollectionConfig[],
   options: Partial<PermissionsPluginOptions<any, any>> = {},
   extra: Partial<Config> = {},
+  later: Plugin[] = [],
 ): Promise<TestApp<TPerms>> => {
   const config = await buildConfig({
     collections,
     db: testDatabaseAdapter({ name }),
     plugins: [
       permissionsPlugin(perms, options),
+      ...later,
       // After the plugin in the list, so that it wraps the plugin's `onInit`, which
       // writes the system roles: the first transaction of every app.
       (incoming) => ({
@@ -122,6 +125,8 @@ export const startApp = (
     collections?: (collections: CollectionConfig[]) => CollectionConfig[]
     extra?: Partial<Config>
     options?: Partial<PermissionsPluginOptions<any, any>>
+    /** Plugins listed after the permissions plugin. */
+    plugins?: Plugin[]
   } = {},
 ): Promise<TestApp> => {
   const fixture = createFixture()
@@ -131,6 +136,7 @@ export const startApp = (
     overrides.collections?.(fixture.collections) ?? fixture.collections,
     { ...fixture.pluginOptions, ...overrides.options },
     overrides.extra,
+    overrides.plugins,
   )
 }
 
