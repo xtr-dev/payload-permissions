@@ -4,15 +4,16 @@
   <img src="https://raw.githubusercontent.com/xtr-dev/payload-permissions/main/.github/assets/logo.svg" width="96" height="96" alt="">
 </p>
 <p align="center">
+  <a href="https://www.npmjs.com/package/@xtr-dev/payload-permissions"><img src="https://img.shields.io/npm/v/@xtr-dev/payload-permissions" alt="npm version"></a>
   <a href="https://github.com/xtr-dev/payload-permissions/actions/workflows/ci.yml"><img src="https://github.com/xtr-dev/payload-permissions/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-  <a href="https://github.com/xtr-dev/payload-permissions/blob/main/LICENSE"><img src="https://img.shields.io/github/license/xtr-dev/payload-permissions" alt="License"></a>
+  <a href="https://payloadcms.com"><img src="https://img.shields.io/npm/dependency-version/@xtr-dev/payload-permissions/peer/payload" alt="Payload peer dependency range"></a>
+  <a href="https://github.com/xtr-dev/payload-permissions/blob/main/LICENSE"><img src="https://img.shields.io/npm/l/@xtr-dev/payload-permissions" alt="License"></a>
+  <a href="https://plugins.xtr.dev/permissions/"><img src="https://img.shields.io/badge/docs-plugins.xtr.dev-informational" alt="Documentation"></a>
 </p>
 
 A [Payload](https://payloadcms.com) 3 plugin for access control with roles that are edited in the admin panel. You define in code the capabilities that can be checked, such as `posts:update` or `reports:export`. A role is a document with a list of capabilities, and a user holds roles everywhere or, through a grant, within one team, workspace or single document.
 
 It is for applications where a `role` select field on the user is no longer enough: roles have to change without a deploy, rights differ per team, or a document is shared with one person. If every user of a tenant may do the same things, [`@payloadcms/plugin-multi-tenant`](https://payloadcms.com/docs/plugins/multi-tenant) alone is simpler.
-
-**Pre-release:** the package is not on npm yet, and its options and exports can change before the first release, 0.1.0. [Quick start](#quick-start) shows how to install it from this repository.
 
 <p align="center"><img src="https://raw.githubusercontent.com/xtr-dev/payload-permissions/main/.github/assets/screenshots/role-capability-picker.png" width="820" alt="The Editor role in the Payload admin panel. Its Capabilities field holds five posts capabilities, and the open picker lists the other capabilities the code defines, starting with the wildcard and the two built-in ones."></p>
 
@@ -100,22 +101,12 @@ These steps add the plugin to a new Payload application: the blank template of `
      --db-connection-string file:./your-app.db --use-pnpm --no-git --no-agent
    ```
 
-2. Install the package. Until the first release it is not on npm, so build a tarball from this repository and add that. Clone the repository next to the application, so that the two folders are siblings:
+2. Install the package in the application:
 
    ```bash
-   git clone https://github.com/xtr-dev/payload-permissions.git
-   cd payload-permissions
-   pnpm install
-   pnpm build
-   pnpm pack   # writes xtr-dev-payload-permissions-0.0.0.tgz
-
-   cd ../your-app
-   pnpm add ../payload-permissions/xtr-dev-payload-permissions-0.0.0.tgz
+   cd your-app
+   pnpm add @xtr-dev/payload-permissions
    ```
-
-   `pnpm install` prints "Ignored build scripts: @swc/core". The build works without that script. On a Node.js version older than the ones under [Requirements](#requirements), such as 22.14, it also prints an "Unsupported engine" warning, and the steps on this page still work.
-
-   After the first release this becomes `pnpm add @xtr-dev/payload-permissions`.
 
 3. In `src/permissions.ts`, define the capabilities. Each collection you list gets one capability per action, named `<slug>:<action>`.
 
