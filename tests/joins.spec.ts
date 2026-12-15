@@ -57,7 +57,9 @@ beforeAll(async () => {
           // reads with the documents of its lists in it.
           return {
             ...collection,
-            auth: { ...(typeof collection.auth === 'object' ? collection.auth : {}), depth: 1 },
+            // API keys are on because Payload then adds a computed field of its own to
+            // the users, which must not make the plugin read every user a second time.
+            auth: { ...(typeof collection.auth === 'object' ? collection.auth : {}), depth: 1, useAPIKey: true },
             fields: [...collection.fields, { name: 'written', type: 'join', collection: 'posts', on: 'author' }],
           }
         }
@@ -344,6 +346,18 @@ describe('the join lists of the user of a request', () => {
     const me = await graphql(app, `query { meUser { ${fields} } }`, reader.token)
     expect(me.errors).toBeUndefined()
     expect(written(me.data.meUser.user)).toEqual(mine())
+  })
+
+  it('cost an administrator no second read of the user', async () => {
+    // Everything in the administrator's user document is what the administrator reads
+    // whole, so the plugin has no reason to read the document again.
+    const findOne = vi.spyOn(app.payload.db, 'findOne')
+    try {
+      await app.payload.auth({ headers: new Headers({ Authorization: `JWT ${admin.token}` }) })
+      expect(findOne.mock.calls.filter(([args]) => args.collection === 'users')).toHaveLength(1)
+    } finally {
+      findOne.mockRestore()
+    }
   })
 
   it('stay whole for an administrator', async () => {
