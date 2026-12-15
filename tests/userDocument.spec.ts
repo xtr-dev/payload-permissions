@@ -24,6 +24,10 @@ type Doc = { id: ID } & Record<string, any>
 const HIDDEN_TITLE = 'hidden-post-title'
 const HIDDEN_FIELD = 'not-for-readers'
 const HIDDEN_FILE = 'hidden-file-alt'
+const HIDDEN_SIBLING = 'hidden-by-its-sibling'
+const HIDDEN_CARD = 'hidden-card-label'
+const HIDDEN_SECRET = 'card-secret-nobody-reads'
+const MARKERS = [HIDDEN_TITLE, HIDDEN_FIELD, HIDDEN_FILE, HIDDEN_SIBLING, HIDDEN_CARD, HIDDEN_SECRET]
 
 /** The fields that can hold another document, as they are added to the users. */
 const relationFields = (): Field[] => [
@@ -34,7 +38,14 @@ const relationFields = (): Field[] => [
   { name: 'translated', type: 'relationship', localized: true, relationTo: 'posts' },
   { name: 'avatar', type: 'upload', relationTo: 'media' },
   { name: 'gallery', type: 'upload', hasMany: true, relationTo: 'media' },
-  { name: 'profile', type: 'group', fields: [{ name: 'favorite', type: 'relationship', relationTo: 'posts' }] },
+  {
+    name: 'profile',
+    type: 'group',
+    fields: [
+      { name: 'favorite', type: 'relationship', relationTo: 'posts' },
+      { name: 'cardLabel', type: 'text', virtual: 'card.label' },
+    ],
+  },
   {
     type: 'tabs',
     tabs: [
@@ -48,6 +59,7 @@ const relationFields = (): Field[] => [
     type: 'array',
     fields: [
       { name: 'post', type: 'relationship', relationTo: 'posts' },
+      { name: 'cardLabel', type: 'text', virtual: 'card.label' },
       { name: 'inner', type: 'array', fields: [{ name: 'post', type: 'relationship', relationTo: 'posts' }] },
     ],
   },
@@ -61,7 +73,45 @@ const relationFields = (): Field[] => [
   },
   { name: 'story', type: 'richText' },
   { name: 'written', type: 'join', collection: 'posts', on: 'author' },
+  ...computedFields(),
 ]
+
+/**
+ * Fields whose value is not stored with the user. Payload computes the first ones from
+ * a related document when the user is read, and a hook of the host computes the last.
+ */
+const computedFields = (): Field[] => [
+  { name: 'card', type: 'relationship', relationTo: 'cards' },
+  { name: 'cards', type: 'relationship', hasMany: true, relationTo: 'cards' },
+  // A field of a card the reader cannot read, and one that nobody may read of any card.
+  { name: 'cardLabel', type: 'text', virtual: 'card.label' },
+  { name: 'cardSecret', type: 'text', virtual: 'card.secret' },
+  { name: 'cardsLabels', type: 'text', hasMany: true, virtual: 'cards.label' },
+  { name: 'cardsSecrets', type: 'text', hasMany: true, virtual: 'cards.secret' },
+  // A collection the reader reads all of, with a field that is readable by its sibling.
+  { name: 'pub', type: 'relationship', relationTo: 'pubs' },
+  { name: 'pubSecret', type: 'text', virtual: 'pub.secret' },
+  {
+    name: 'cardByHook',
+    type: 'text',
+    hooks: {
+      afterRead: [
+        async ({ overrideAccess, req, siblingData }) => {
+          const id = (siblingData?.card as { id?: unknown } | undefined)?.id ?? siblingData?.card
+          if (id === undefined || id === null) {
+            return null
+          }
+          const card = await req.payload.findByID({ id: id as number, collection: 'cards', depth: 0, disableErrors: true, overrideAccess, req })
+          return (card as { label?: string } | null)?.label ?? null
+        },
+      ],
+    },
+    virtual: true,
+  },
+]
+
+/** The names of the computed fields at the top of a user document. */
+const COMPUTED_NAMES = ['cardLabel', 'cardSecret', 'cardsLabels', 'cardsSecrets', 'pubSecret', 'cardByHook']
 
 /** The names of those fields at the top of a user document. */
 const RELATION_NAMES = [
@@ -80,6 +130,9 @@ const RELATION_NAMES = [
   'layout',
   'story',
   'written',
+  'pub',
+  'card',
+  'cards',
 ]
 
 const only = (doc: Record<string, unknown>, names: string[]) => Object.fromEntries(names.filter((name) => name in doc).map((name) => [name, doc[name]]))
@@ -105,10 +158,15 @@ describe.each([
               ...collection,
               fields: [
                 ...collection.fields,
-                { name: 'author', type: 'relationship', relationTo: 'users' },
+                // Never filled in with the user: a user document that is read inside a read of the same user, and that has a
+                // computed field, makes Payload's refresh-token wait for itself and never answer.
+                { name: 'author', type: 'relationship', maxDepth: 0, relationTo: 'users' },
                 { name: 'parent', type: 'relationship', relationTo: 'posts' },
                 // A join in a document that the user document relates to.
                 { name: 'children', type: 'join', collection: 'posts', on: 'parent' },
+                // A computed field in a document that a relationship or a join of the user holds.
+                { name: 'parentNotes', type: 'text', virtual: 'parent.internalNotes' },
+                { name: 'parentTitle', type: 'text', virtual: 'parent.title' },
               ],
             }
           }
@@ -131,6 +189,24 @@ describe.each([
           ],
           upload: { disableLocalStorage: true },
         },
+        {
+          slug: 'cards',
+          access: { read: ({ req }) => (req.user ? { public: { equals: true } } : false) },
+          fields: [
+            { name: 'label', type: 'text' },
+            { name: 'public', type: 'checkbox' },
+            { name: 'secret', type: 'text', access: { read: () => false } },
+          ],
+        },
+        {
+          slug: 'pubs',
+          access: { read: ({ req }) => Boolean(req.user) },
+          fields: [
+            { name: 'open', type: 'checkbox' },
+            // Readable where the sibling field says so: the same user reads it in one document and not in another.
+            { name: 'secret', type: 'text', access: { read: ({ siblingData }) => siblingData?.open === true } },
+          ],
+        },
       ],
       extra: {
         editor: lexicalEditor(),
@@ -143,8 +219,13 @@ describe.each([
     admin = await createActor(app, { roles: ['admin'] })
     reader = await createActor(app, { capabilities: ['teams:read'] })
     await grant(app, reader, { id: teamA.id, collection: 'teams' }, { capabilities: ['posts:read'] })
-    openPost = await create('posts', { author: reader.id, internalNotes: HIDDEN_FIELD, team: teamA.id, title: 'open post' })
     hiddenPost = await create('posts', { author: reader.id, internalNotes: HIDDEN_FIELD, team: teamB.id, title: HIDDEN_TITLE })
+    // The open post is below a hidden one, so its computed fields stand for fields of a post the reader cannot read.
+    const hiddenParent = await create('posts', { internalNotes: HIDDEN_FIELD, team: teamB.id, title: HIDDEN_TITLE })
+    openPost = await create('posts', { author: reader.id, internalNotes: HIDDEN_FIELD, parent: hiddenParent.id, team: teamA.id, title: 'open post' })
+    const hiddenCard = await create('cards', { label: HIDDEN_CARD, public: false, secret: HIDDEN_SECRET })
+    const openCard = await create('cards', { label: 'open card', public: true, secret: HIDDEN_SECRET })
+    const closedPub = await create('pubs', { open: false, secret: HIDDEN_SIBLING })
     // Below the open post: one post the reader reads and one it does not.
     await create('posts', { internalNotes: HIDDEN_FIELD, parent: openPost.id, team: teamA.id, title: 'open child' })
     await create('posts', { internalNotes: HIDDEN_FIELD, parent: openPost.id, team: teamB.id, title: HIDDEN_TITLE })
@@ -166,6 +247,9 @@ describe.each([
       ],
       named: { favorite: hiddenPost.id },
       pinned: { relationTo: 'media', value: hiddenFile.id },
+      pub: closedPub.id,
+      card: hiddenCard.id,
+      cards: [hiddenCard.id, openCard.id],
       pins: [
         { relationTo: 'posts', value: hiddenPost.id },
         { relationTo: 'media', value: openFile.id },
@@ -208,10 +292,13 @@ describe.each([
   const expectOwn = (handed: any, reading: Doc, where: string) => {
     expect(handed, where).toBeTruthy()
     const text = JSON.stringify(handed)
-    for (const marker of [HIDDEN_TITLE, HIDDEN_FIELD, HIDDEN_FILE]) {
+    for (const marker of MARKERS) {
       expect(text.includes(marker), `${where} holds ${marker}: ${text.slice(Math.max(0, text.indexOf(marker) - 200), text.indexOf(marker) + 60)}`).toBe(false)
     }
     expect(only(plain(handed), RELATION_NAMES), where).toEqual(only(reading, RELATION_NAMES))
+    // A computed field has the value of the user's own reading, where null and absent both mean none.
+    const computed = (doc: Record<string, unknown>) => Object.fromEntries(COMPUTED_NAMES.map((name) => [name, doc[name] ?? null]))
+    expect(computed(plain(handed)), where).toEqual(computed(reading))
   }
 
   const login = () => rest(app, 'POST', '/users/login', { body: { email: reader.user.email, password: 'test-password' } })
@@ -224,6 +311,10 @@ describe.each([
     expect('internalNotes' in open).toBe(false)
     const reading = await own(reader)
     expect(Object.keys(only(reading, RELATION_NAMES)).sort()).toEqual([...RELATION_NAMES].sort())
+    // The reader gets a computed value only for the card it can read.
+    expect(Object.fromEntries(COMPUTED_NAMES.map((name) => [name, reading[name] ?? null]).filter(([, value]) => value !== null && (value as unknown[]).length !== 0))).toEqual({
+      cardsLabels: ['open card'],
+    })
     // Ids stay where the user cannot read the document.
     expect(reading.favorite).toEqual(hiddenPost.id)
   })
@@ -251,7 +342,7 @@ describe.each([
       const request = new Request(`http://localhost:3000/api/users?${query}`, { headers })
       const { user } = await app.payload.auth({ headers, req: request as never })
       const text = JSON.stringify(user)
-      for (const marker of [HIDDEN_TITLE, HIDDEN_FIELD, HIDDEN_FILE]) {
+      for (const marker of MARKERS) {
         expect(text.includes(marker), `${query}: ${marker}`).toBe(false)
       }
     }
@@ -283,7 +374,7 @@ describe.each([
   it('over GraphQL', async () => {
     const post = 'id title internalNotes children { docs { id title internalNotes } }'
     const fields = `user { favorite { ${post} } favorites { ${post} } profile { favorite { ${post} } } shelf { post { ${post} } } avatar { id alt } written { docs { ${post} } } }`
-    const hiddenIn = (answer: unknown) => [HIDDEN_TITLE, HIDDEN_FIELD, HIDDEN_FILE].filter((marker) => JSON.stringify(answer).includes(marker))
+    const hiddenIn = (answer: unknown) => MARKERS.filter((marker) => JSON.stringify(answer).includes(marker))
     const loggedIn = await graphql(app, `mutation { loginUser(email: "${reader.user.email}", password: "test-password") { token ${fields} } }`)
     expect(hiddenIn(loggedIn)).toEqual([])
     expect(loggedIn.data?.loginUser?.token).toBeTruthy()
