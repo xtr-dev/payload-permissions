@@ -3,12 +3,33 @@
  * appear there, so that the type-check covers them. The blocks of docs/recipes.md are in
  * siblings.ts. When a block changes in a page, change it here too.
  */
-import type { CollectionBeforeChangeHook, CollectionConfig, Endpoint, Payload } from 'payload'
+import type { Access, CollectionBeforeChangeHook, CollectionConfig, Endpoint, Payload } from 'payload'
 
 import type { PermissionsSnapshot as ExportedSnapshot } from '../../src/index.js'
 
 import { permissionsPlugin } from '../../src/index.js'
 import { perms, scoped } from './readme.js'
+
+// --- docs/scopes.md: What a grant reaches -------------------------------------------
+
+const membersOfOwnBookings: Access = async ({ req }) => {
+  if (!req.user) {
+    return false
+  }
+  const { docs } = await req.payload.find({
+    collection: 'bookings',
+    depth: 0,
+    overrideAccess: false,
+    pagination: false,
+    select: { member: true },
+    user: req.user,
+  })
+  const members = docs.flatMap((booking) => (booking.member ? [booking.member as number | string] : []))
+  return members.length > 0 ? { id: { in: members } } : false
+}
+
+/** The read access of a users collection that lets a holder read the members of the bookings they read. */
+export const usersRead: Access = scoped.anyOf(({ req }) => (req.user ? { id: { equals: req.user.id } } : false), membersOfOwnBookings)
 
 // --- docs/scopes.md: Memberships you already store ---------------------------------
 

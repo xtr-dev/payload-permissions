@@ -183,6 +183,35 @@ describe('what a user holds', () => {
     }
   })
 
+  it('is read once when Payload hands the access functions a copy of the request', async () => {
+    // Payload validates a query's fields with a proxy of the request, made anew for each
+    // collection it looks at (`isolateObjectProperty(req, 'transactionID')`), and calls the
+    // read access of that collection with it. A query has fields to validate as soon as it
+    // has a `where`, from the client or from an access function, and each related
+    // collection that is filled in brings its own.
+    const team = (await app.payload.create({ collection: 'teams', data: { name: 'Proxied' } })) as Doc
+    const post = (await app.payload.create({ collection: 'posts', data: { team: team.id, title: 'Proxied post' } })) as Doc
+    await app.payload.create({ collection: 'comments', data: { post: post.id, text: 'Proxied comment' } })
+    const scoped = await createActor(app)
+    await grant(app, scoped, { id: team.id, collection: 'teams' }, { capabilities: ['posts:read'] })
+    for (const path of [
+      // The access function answers with a constraint on `team`.
+      '/posts?depth=0',
+      '/posts?depth=0&where[title][equals]=Proxied%20post',
+      // Each comment's post is filled in behind the read access of posts.
+      `/comments?depth=2&where[post][equals]=${post.id}`,
+      `/comments?depth=2&where[text][equals]=Proxied%20comment&sort=-createdAt`,
+    ]) {
+      calls.grantsFor = 0
+      calls.superAdmin = 0
+      const response = await rest(app, 'GET', path, { token: scoped.token })
+      expect(response.status, path).toBe(200)
+      expect(response.json.docs, path).toHaveLength(1)
+      expect(calls.grantsFor, `grantsFor for ${path}`).toBe(perRequest)
+      expect(calls.superAdmin, `superAdmin for ${path}`).toBe(perRequest)
+    }
+  })
+
   it('is read as often for a request that checks permissions:manage-roles or manage-grants as for any other', async () => {
     const manager = await createActor(app, { capabilities: ['permissions:manage-roles', 'permissions:manage-grants'] })
     for (const [method, path, body] of [

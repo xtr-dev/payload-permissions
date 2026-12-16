@@ -53,6 +53,7 @@ if (await perms.has(req, 'reports:export')) {
 ## What to know before adopting it
 
 - **The plugin guards only what you tell it to.** A collection without `access` stays open to every logged-in user, as in any Payload application. Put `perms.crud(slug)` or your own functions on each collection, global and custom endpoint. On a collection that has `perms.crud(slug)`, an operation whose action you did not declare is refused to everyone except a user who holds `*` everywhere.
+- **Queries are checked on every collection, also the ones you did not list.** A `where` or a `sort` that goes through a relationship or a join into a collection the user does not read in full answers `400`. That includes queries your application already makes with `overrideAccess: false` for users who read only some documents of the related collection. Such a query got an answer before the plugin was added and is refused after. Search your code for filters such as `where[author.email]` before you deploy. The rule and the ways around it are under [Limits and caveats](#limits-and-caveats).
 - **Local API calls skip the checks unless you pass `overrideAccess: false`.** That is Payload's default, and the plugin keeps to it: server code that overrides access can read and write everything and can give any role to any user. The few rules that still apply to it are listed under [Guards](#guards).
 - **Visitors who can create their own account must not choose their own roles.** If you have a sign-up endpoint or a second user collection such as `customers`, read [Public sign-up](#public-sign-up) before you deploy.
 - **The plugin does not guard who is in a group.** A grant can be held by a group, such as a team, and then counts for every member. Whoever may edit the field that says who is in a team can give themselves what the team holds. See [Groups as holders](#groups-as-holders).
@@ -225,7 +226,7 @@ A **capability** is a string that code checks. The set is fixed by `definePermis
 | `permissions:manage-roles` | Create, change and delete roles |
 | `permissions:manage-grants` | Change the `roles` and `capabilities` of users, and write grants. Held through a grant, it lets its holder write grants in that one scope |
 
-You choose the action names. `read`, `create`, `update` and `delete` are the ones `perms.crud` checks for the operation of the same name, and any other name, such as `publish`, is a capability you check yourself. Only the collections you list get capabilities. For a global, declare a capability under `custom` and use `perms.can` in the global's `access`.
+You choose the action names. `read`, `create`, `update` and `delete` are the ones `perms.crud` checks for the operation of the same name, and any other name, such as `publish`, is a capability you check yourself. [Actions of your own](https://github.com/xtr-dev/payload-permissions/blob/main/docs/actions.md) shows how for publishing on a collection with drafts. Only the collections you list get capabilities. For a global, declare a capability under `custom` and use `perms.can` in the global's `access`.
 
 A **role** is a document in the `roles` collection. Users who hold `permissions:manage-roles` edit roles in the admin panel, and a change needs no deploy. A user holds roles through the `roles` field on the user document. The `capabilities` field next to it gives the user capabilities outside any role, called direct capabilities. Both fields count everywhere.
 
@@ -315,7 +316,7 @@ export const scoped = definePermissions({
 ```
 
 - `scopes` names the collections whose documents a grant can be limited to. Each gets a name, the scope type, so that code can write `{ team: id }`.
-- `scopedBy` says which relationship field puts a document in a scope. A post whose `team` field is team 7 is in the scope "team 7". The field must be a relationship to the scope's collection alone.
+- `scopedBy` says which relationship field puts a document in a scope. A post whose `team` field is team 7 is in the scope "team 7". The field must be a relationship to the scope's collection alone. A collection with `scopedBy` also gets hooks that check every create and every move to another scope, whether its `access` comes from `perms.crud` or from functions of your own. If users without any capability create documents in the collection, or a hook of yours fills the scope field, turn the hooks off with `scopeWriteChecks: false` and decide in the collection's own access who may write where. See [Creating and moving documents](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#creating-and-moving-documents).
 - `documentGrants: true` allows a grant whose scope is one post. `creatorCapabilities` gives such a grant to the logged-in user who creates a post.
 - `groups` names the collections whose documents can hold a grant for their members. [Groups as holders](#groups-as-holders) explains it.
 - A collection under `scopes` or `groups` gets capabilities only when it is also listed under `collections`, as `teams` and `workspaces` are here.
@@ -753,6 +754,7 @@ The `docs` folder is not in the npm package. The links go to GitHub.
 - [Scopes](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md): what a grant reaches, nested folders, the three kinds of group membership, write checks, grant resolvers.
 - [Guards](https://github.com/xtr-dev/payload-permissions/blob/main/docs/guards.md): who may change roles and grants, public sign-up, `superAdmin`, the audit hook, messages and status codes.
 - [Recipes](https://github.com/xtr-dev/payload-permissions/blob/main/docs/recipes.md): the other xtr.dev plugins, `enforce`, `@payloadcms/plugin-multi-tenant`.
+- [Actions of your own](https://github.com/xtr-dev/payload-permissions/blob/main/docs/actions.md): a `publish` capability on a collection with drafts, and the routes to a published document that an access function does not see.
 - [Reference](https://github.com/xtr-dev/payload-permissions/blob/main/docs/reference.md): `definePermissions`, the permissions object, entry points, exports, the snapshot.
 - [Design](https://github.com/xtr-dev/payload-permissions/blob/main/docs/DESIGN.md), for maintainers and reviewers: the data model and why it is this way, the check as a table, the threat model.
 
