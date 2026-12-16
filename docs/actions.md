@@ -115,7 +115,7 @@ A user without `articles:publish` who tries to publish gets `403`. Over REST the
 
 ## Why the access function is not enough
 
-- **The Publish button.** The admin panel asks update access twice for a document: once with the data of the form, and once with `_status: 'published'`. The second answer decides whether the Publish button is shown. An access function that looks at `data._status` therefore hides the button from a user who can only save drafts.
+- **The Publish button.** The admin panel asks update access twice for a document: once with the data of the form, and once with `_status: 'published'`. The second answer decides whether the Publish button is shown. This is what Payload 3.94 and 3.96 do. `POST /api/articles/access/<id>` gives the same answers there when the body holds the data, and ignores the body on 3.67.0. An access function that looks at `data._status` therefore hides the button from a user who can only save drafts.
 - **A save that names no status.** `PATCH /api/articles/<id>` without `?draft=true` writes to the published document, with or without `_status` in the data. The access function sees no status in that data and allows it. The hook looks at the `draft` argument of the operation.
 - **Unpublishing.** `_status: 'draft'` in a save that is not a draft save takes the article offline. The hook treats it like any other write to the published document.
 - **A bulk update.** An update with a `where` has no document id. The hook does not know which articles it will reach, so it asks for `articles:publish` everywhere.

@@ -1,3 +1,4 @@
+import { createLocalReq, docAccessOperation } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { Actor, TestApp } from './helpers/app.js'
@@ -47,13 +48,17 @@ describe('a holder of update without publish', () => {
     expect((await published()).title).toBe('Published title')
   })
 
-  it('is told by the access endpoint that it may update and may not publish', async () => {
-    // The admin panel asks for the access of a document with the data of its form, and
-    // once more with `_status: 'published'` for the Publish button.
-    const access = (who: Actor, body: Record<string, unknown>) =>
-      rest(app, 'POST', `/articles/access/${article.id}`, { body, token: who.token }).then((response) => response.json.update?.permission)
+  it('is told that it may update and may not publish, the way the admin panel asks', async () => {
+    // The admin panel runs this operation for a document with the data of its form, and
+    // once more with `_status: 'published'` for the Publish button. The REST endpoint
+    // for it hands the body on as data only on newer Payload versions.
+    const access = async (who: Actor, data: Record<string, unknown>) => {
+      const req = await createLocalReq({ user: who.user as never }, app.payload)
+      const result = await docAccessOperation({ id: article.id, collection: app.payload.collections.articles as never, data, req } as never)
+      return (result as { update?: { permission?: boolean } }).update?.permission
+    }
     expect(await access(writer, { title: 'Draft title' })).toBe(true)
-    expect(await access(writer, { _status: 'published' })).toBeUndefined()
+    expect(await access(writer, { _status: 'published' })).not.toBe(true)
     expect(await access(publisher, { _status: 'published' })).toBe(true)
   })
 
