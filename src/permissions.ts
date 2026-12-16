@@ -323,6 +323,35 @@ const isRequest = (context: CheckContext): context is PayloadRequest =>
   'payloadAPI' in context || 'context' in context
 
 /**
+ * The object that what is remembered for a request is kept under.
+ *
+ * The request object itself does not serve. Payload calls access functions with a proxy
+ * of the request in several places (`isolateObjectProperty(req, 'transactionID')`: when
+ * it validates the fields of a query, once per collection the query touches, and in
+ * update and restore), and each proxy is another object, so everything remembered under
+ * the request would be read again for each of them.
+ *
+ * The request's data loader is the key instead. Payload makes one for every request it
+ * builds, for REST and GraphQL before the user is authenticated and for the Local API
+ * before any hook runs, and never replaces it. A proxy passes it on from the request it
+ * wraps, and a Local API call that is given the request keeps it. It is never shared
+ * between two requests, which `req.context` can be: a caller may pass the same context
+ * object to many Local API calls, and what one of them remembered there would be used
+ * by all the later ones.
+ *
+ * A request without a data loader (an object built by hand) is its own key, as is a
+ * context object that is not a request.
+ */
+const cacheKey = (context: CheckContext): object => {
+  const req = isRequest(context) ? context : context.req
+  if (!req) {
+    return context
+  }
+  const loader: unknown = req.payloadDataLoader
+  return typeof loader === 'object' && loader !== null ? loader : req
+}
+
+/**
  * The capability registry and every helper bound to it. Create one with
  * `definePermissions` and pass it to `permissionsPlugin`.
  */
@@ -519,7 +548,7 @@ export class Permissions<
    * the rest of the request should see (a grant written in a hook, for instance).
    */
   forget(context: CheckContext): void {
-    const holder = isRequest(context) ? context : (context.req ?? context)
+    const holder = cacheKey(context)
     this.memo.delete(holder)
     this.holdings.delete(holder)
     this.stored.delete(holder)
@@ -609,7 +638,7 @@ export class Permissions<
    */
   storedRoles(context: CheckContext): Promise<RoleCatalogue> {
     const req = isRequest(context) ? context : context.req
-    const holder: object = req ?? context
+    const holder = cacheKey(context)
     let pending = this.stored.get(holder)
     if (!pending) {
       const state = this.catalogueState(context.payload)
@@ -907,7 +936,7 @@ export class Permissions<
    */
   effective(context: CheckContext, options: { stored?: boolean } = {}): Promise<Effective> {
     const req = isRequest(context) ? context : context.req
-    const holder: object = req ?? context
+    const holder = cacheKey(context)
     const user = context.user as { collection?: unknown; id?: unknown } | null | undefined
     const userKey = user ? `${String(user.collection)}:${String(relationID(user.id))}` : 'anonymous'
     let byUser = this.memo.get(holder)

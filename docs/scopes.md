@@ -63,6 +63,31 @@ To make a grant in an organisation reach posts, give posts an `organisation` fie
 
 `*` in a grant means every capability within that grant's scope and nothing outside it.
 
+A grant does not reach the documents that a document in its scope relates to. A booking in the scope of a workshop has a `member` field that points at a user. An instructor who reads the bookings of their workshop reads the booking, and reads the member only if the access of the users collection lets them. Where it does not, the API returns the id and the admin panel shows `Untitled - ID: 3` in place of the name. If holders should read those related documents, say so in the read access of the related collection. One way is to derive it from the scoped collection: read the bookings with the access of the user, and allow the users that those bookings name.
+
+```ts
+// src/collections/Users.ts
+import type { Access } from 'payload'
+
+const membersOfOwnBookings: Access = async ({ req }) => {
+  if (!req.user) {
+    return false
+  }
+  const { docs } = await req.payload.find({
+    collection: 'bookings',
+    depth: 0,
+    overrideAccess: false,
+    pagination: false,
+    select: { member: true },
+    user: req.user,
+  })
+  const members = docs.flatMap((booking) => (booking.member ? [booking.member as number | string] : []))
+  return members.length > 0 ? { id: { in: members } } : false
+}
+```
+
+The query runs on every read of a user by somebody who is not let in by another rule, so put the cheap rules first in `perms.anyOf`. It is limited to what the user reads of `bookings`, and gives nothing to a user who reads no booking.
+
 A holder who may update a document may take it out of a scope, also out of one where they hold nothing, as long as it stays in another. An update that leaves the document in no scope at all is refused unless the user holds `<slug>:update` everywhere: only such users reach a document without a scope. The message is `Taking this document out of every scope needs this capability everywhere: "<capability>".`
 
 A `scopedBy` field cannot be localized, and neither can the `userField` or `membersField` of a group. The plugin refuses such a config when it is built. With a value per locale, a document would be in one scope in English and in another in Dutch, and who may read or write it would depend on the locale of the request. A `userField` or `membersField` must also be a field at the top level of its document. A path into a group field, such as `profile.teams`, is refused.
