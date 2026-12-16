@@ -61,7 +61,8 @@
     "test:mongo": "cross-env DATABASE_ADAPTER=mongodb vitest run",
     "test:postgres": "cross-env DATABASE_ADAPTER=postgres vitest run",
     "test:pack": "pnpm build && sh scripts/verify-packed-exports.sh",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p dev/tsconfig.json && tsc --noEmit -p tests/recipes/typed/tsconfig.json"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p dev/tsconfig.json && tsc --noEmit -p tests/recipes/typed/tsconfig.json",
+    "test:upgrade": "pnpm build && node upgrade-test/run.mjs"
   },
   "devDependencies": {
     "@payloadcms/db-mongodb": "3.96.0",
