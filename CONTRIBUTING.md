@@ -17,6 +17,7 @@ pnpm lint
 pnpm knip
 pnpm test        # SQLite, in temporary files
 pnpm test:pack   # builds, packs and imports the tarball the way a host application would
+pnpm test:upgrade   # builds, then upgrades a database that the last published version filled, see below
 ```
 
 The same tests run on Postgres and MongoDB. Run one suite at a time: they share the database server.
@@ -33,6 +34,21 @@ DATABASE_URI='mongodb://127.0.0.1:57027/?replicaSet=rs0' pnpm test:mongo
 Without `DATABASE_URI`, `pnpm test:mongo` starts an in-memory replica set. Remove the containers when you are done: `docker rm -f permissions-postgres permissions-mongo`.
 
 The MongoDB URL needs `replicaSet`: without it Payload's adapter turns transactions off, and the tests would not cover the paths that read through a transaction.
+
+### Upgrade test
+
+`pnpm test:upgrade` builds the plugin and runs the upgrade test that the xtr-dev plugins share. A host application gets the last published version of the plugin, which creates the schema and stores roles, users with roles and capabilities, team memberships and grants (`upgrade-test/seed.mjs`). It also records what that version lets each user read and change.
+
+The build then replaces that version and the schema is brought up to date. `upgrade-test/assert.mjs` reads every document back, checks that the build decides the same for every user, and writes to each collection.
+
+```sh
+pnpm test:upgrade                              # SQLite, with migrations and with schema push
+pnpm test:upgrade --mode migrations            # one mode: migrations or push
+DATABASE_ADAPTER=mongodb pnpm test:upgrade     # starts an in-memory replica set
+DATABASE_ADAPTER=postgres pnpm test:upgrade    # starts a Postgres container with Docker
+```
+
+With `DATABASE_URI` the Postgres run uses that server and creates databases of its own on it, named `upgrade_test_…`. A failure names the phase it happened in. CI runs the test as the `Upgrade` jobs, one per database and mode. [The runner's README](https://github.com/xtr-dev/.github/blob/main/upgrade-test/README.md) describes the phases and the files in `upgrade-test/`.
 
 ## What a change to access logic needs
 
