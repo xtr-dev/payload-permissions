@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.1](https://github.com/xtr-dev/payload-permissions/compare/v0.1.0...v0.1.1) - 2026-12-16
+
+### Fixes
+- read what a user holds once per request, also when Payload proxies the request ([#32](https://github.com/xtr-dev/payload-permissions/issues/32)) ([3362582](https://github.com/xtr-dev/payload-permissions/commit/336258297f49e786d920f53fa0c4d54a32e56dc2))
+
+### Other
+- **deps-dev:** force mongodb 7.10.0 and bson 7.3.4 in the dev tree ([#31](https://github.com/xtr-dev/payload-permissions/issues/31)) ([f4745c4](https://github.com/xtr-dev/payload-permissions/commit/f4745c4d6040f387f3d5370c0ceaa005dd36d546))
+- **deps-dev:** Bump mongodb-memory-server from 10.1.4 to 12.0.0 ([#17](https://github.com/xtr-dev/payload-permissions/issues/17)) ([67a5da6](https://github.com/xtr-dev/payload-permissions/commit/67a5da6e84866ab5ce5c1dccaffa25094ff72fe1))
+- **deps-dev:** Bump the development group across 1 directory with 6 updates ([#21](https://github.com/xtr-dev/payload-permissions/issues/21)) ([9d7c70c](https://github.com/xtr-dev/payload-permissions/commit/9d7c70c5f16787424bdb48929354814ed0753e24))
+- point the README at the published package ([#19](https://github.com/xtr-dev/payload-permissions/issues/19)) ([3daf2f4](https://github.com/xtr-dev/payload-permissions/commit/3daf2f40a9d30711462883efc5bef1446bf840d0))
+
 ## [0.1.0] - 2026-12-15
 
 ### Features

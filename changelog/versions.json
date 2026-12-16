@@ -3,6 +3,63 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.1.1",
+      "date": "2026-12-16",
+      "commit": "3362582",
+      "breaking": false,
+      "groups": {
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "read what a user holds once per request, also when Payload proxies the request (#32)",
+            "commit": "3362582",
+            "hash": "336258297f49e786d920f53fa0c4d54a32e56dc2",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "build",
+            "scope": "deps-dev",
+            "description": "force mongodb 7.10.0 and bson 7.3.4 in the dev tree (#31)",
+            "commit": "f4745c4",
+            "hash": "f4745c4d6040f387f3d5370c0ceaa005dd36d546",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "deps-dev",
+            "description": "Bump mongodb-memory-server from 10.1.4 to 12.0.0 (#17)",
+            "commit": "67a5da6",
+            "hash": "67a5da6e84866ab5ce5c1dccaffa25094ff72fe1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "deps-dev",
+            "description": "Bump the development group across 1 directory with 6 updates (#21)",
+            "commit": "9d7c70c",
+            "hash": "9d7c70c5f16787424bdb48929354814ed0753e24",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "point the README at the published package (#19)",
+            "commit": "3daf2f4",
+            "hash": "3daf2f40a9d30711462883efc5bef1446bf840d0",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.0",
       "date": "2026-12-15",
       "commit": "6e2b96f",
