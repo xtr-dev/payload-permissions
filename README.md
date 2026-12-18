@@ -690,7 +690,7 @@ Changing a slug, a field name or `userCollections` changes the database schema. 
 | Added | Where | Notes |
 |---|---|---|
 | `roles` collection | Your config | Fields `key`, `label`, `description`, `capabilities`, `system`. Every logged-in user of a user collection can read keys and labels, which the role picker needs. `capabilities` is readable only with `permissions:manage-roles` or `permissions:manage-grants` |
-| `permission-grants` collection | Your config, when a scope type or a collection with `documentGrants` is declared | Fields `holder`, `scope`, `roles`, `capabilities` |
+| `permission-grants` collection | Your config, when a scope type or a collection with `documentGrants` is declared | Fields `title`, `holder`, `scope`, `roles`, `capabilities` |
 | `roles`, `capabilities`, `permissions` fields | Each user collection | `permissions` is computed and not stored |
 | `GET /api/permissions/me` | Your config's endpoints | The effective capabilities of the user who asks. Without a login it answers `200` with empty lists |
 | Hooks | The user collections, the scope and group collections, and collections with `scopedBy` or `creatorCapabilities` | The guards, the default roles, and the removal of grants with their holder or scope |

@@ -1343,6 +1343,36 @@ export const permissionsPlugin =
       return own
     }
 
+    /**
+     * The title of a document as the admin panel shows it: the value of the field its
+     * collection uses as title, or its id when there is none. Read without access
+     * control, because a grant's title is computed once and stored for all who read it.
+     */
+    const titleOf = async (req: PayloadRequest, relation: unknown): Promise<string> => {
+      const { relationTo } = (relation ?? {}) as { relationTo?: unknown }
+      const id = relationID(relation)
+      if (typeof relationTo !== 'string' || id === undefined) {
+        return ''
+      }
+      const field = req.payload.collections[relationTo]?.config.admin?.useAsTitle
+      if (field && field !== 'id') {
+        const doc = (await req.payload.findByID({
+          id,
+          collection: relationTo,
+          depth: 0,
+          disableErrors: true,
+          overrideAccess: true,
+          req,
+          trash: true,
+        })) as Record<string, unknown> | null
+        const value = doc?.[field]
+        if ((typeof value === 'string' && value !== '') || typeof value === 'number') {
+          return String(value)
+        }
+      }
+      return String(id)
+    }
+
     const grantsCollection: CollectionConfig | null = grantsSlug
       ? {
           slug: grantsSlug,
@@ -1363,8 +1393,17 @@ export const permissionsPlugin =
             description:
               'What a user or group may do within one scope, which is one document. Roles that count everywhere are on the user.',
             group: options.admin?.group,
+            // Payload accepts no virtual field here when the relationships it would be
+            // built from are polymorphic, so the title is stored. It is written on every
+            // save of the grant and does not follow a later rename of its holder or scope.
+            useAsTitle: 'title',
           },
           fields: [
+            {
+              name: 'title',
+              type: 'text',
+              admin: { hidden: true, readOnly: true },
+            },
             {
               name: 'holder',
               type: 'relationship',
@@ -1477,6 +1516,15 @@ export const permissionsPlugin =
           ],
           hooks: {
             beforeValidate: [validDeletedAt],
+            beforeChange: [
+              // The title is set here on every write, so a value a client sends is replaced.
+              async ({ data, originalDoc, req }) => {
+                const merged = { ...originalDoc, ...data } as Record<string, unknown>
+                const holder = await titleOf(req, merged.holder)
+                const scope = await titleOf(req, merged.scope)
+                return { ...data, title: `${holder} in ${scope}` }
+              },
+            ],
             afterChange: [
               async ({ doc, operation, previousDoc, req }) => {
                 perms.forget(req)
