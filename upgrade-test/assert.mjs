@@ -31,7 +31,9 @@ export default async ({ payload, run, state }) => {
   // A grant of the old version loses a capability: the guest still reads the shared post
   // and may no longer update it.
   const oldGrant = state.snapshot['permission-grants'].find((candidate) => candidate.scope.relationTo === 'posts')
-  await payload.update({ id: oldGrant.id, collection: 'permission-grants', data: { capabilities: ['posts:read'] } })
+  const saved = await payload.update({ id: oldGrant.id, collection: 'permission-grants', data: { capabilities: ['posts:read'] } })
+  // A grant of the old version has no title until it is saved with the build.
+  assert.match(saved.title, / in /)
   assert.deepEqual((await decide()).guest.mayUpdate, [])
   // A role of the old version gains a capability, and a user gets that role.
   const reviewer = state.snapshot.roles.find((candidate) => candidate.key === 'reviewer')

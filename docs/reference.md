@@ -125,10 +125,13 @@ Its slug is `permission-grants`, or the `grants.slug` option. It is added when t
 
 | Field | Type | Notes |
 |---|---|---|
+| `title` | text, hidden and read-only | The title of the holder and the title of the scope, such as `alice@example.com in Team A`. The plugin writes it on every save and ignores a value a client sends. It does not change when the holder or the scope is renamed later; it changes on the next save of the grant |
 | `holder` | relationship to the user collections and the group collections, required | A value is `{ relationTo, value }` |
 | `scope` | relationship to the scope collections and the collections with `documentGrants`, required | A value is `{ relationTo, value }` |
 | `roles` | relationship to `roles`, many | Roles held within the scope |
 | `capabilities` | text, many values | Capabilities held within the scope, besides those of the roles |
+
+The collection uses `title` as its title in the admin panel. The title of a holder or scope is the field its collection uses as title. A collection without one gives its id.
 
 Capability lists are text and not a select, so that adding or removing a capability in code is not a schema change on Postgres.
 
