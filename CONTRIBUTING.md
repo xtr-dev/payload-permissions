@@ -86,6 +86,8 @@ It does not catch a first or last line removed from a block when the rest still 
 
 The screenshots in `.github/assets/screenshots/` are taken from the dev app at 1280 pixels wide with a device scale factor of 2.
 
+Write the README, the pages in `docs/` and code comments by [DOCS-STYLE.md](https://github.com/xtr-dev/.github/blob/main/DOCS-STYLE.md), the writing rule for all xtr-dev plugins. Run its checklist before you merge a documentation change and before every release.
+
 ## Pull requests and releases
 
 Give a pull request a conventional-commit title (`fix: …`, `feat: …`, `docs: …`) and do not change the version in `package.json`. Pull requests are squash-merged, so the title becomes the commit message on `main`. Releases are cut with the manual "Release" workflow, which derives the version and `CHANGELOG.md` from the conventional commits on `main` since the last tag.
