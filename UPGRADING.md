@@ -2,7 +2,7 @@
 
 What a host application has to do when it upgrades the plugin.
 
-## Unreleased
+## 0.2.0
 
 ### Grants have a title
 

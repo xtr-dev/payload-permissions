@@ -3,6 +3,63 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.2.0",
+      "date": "2026-12-19",
+      "commit": "96027c7",
+      "breaking": false,
+      "groups": {
+        "features": [
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "give grants a title from holder and scope (#35)",
+            "commit": "a07e1df",
+            "hash": "a07e1df894039046e2f1db24146a7e3cc6e1aa39",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "apply the documentation style (#37)",
+            "commit": "96027c7",
+            "hash": "96027c74150f9bfeda93cb5fbbc2ce28543adcb4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "link the shared documentation style rule (#36)",
+            "commit": "e8d05dc",
+            "hash": "e8d05dcee3243be38b5651b6b0801bec9c02c6a5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": null,
+            "description": "pin the upgrade test to the v1 tag of the shared workflows (#34)",
+            "commit": "561c48e",
+            "hash": "561c48ead4d78dd98ab586de1d449d3762ff0ff1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": null,
+            "description": "run the shared upgrade test (#33)",
+            "commit": "b656511",
+            "hash": "b656511cf7037e399e17256eae3c617437083b80",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.1",
       "date": "2026-12-16",
       "commit": "3362582",

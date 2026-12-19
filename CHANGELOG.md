@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/xtr-dev/payload-permissions/compare/v0.1.1...v0.2.0) - 2026-12-19
+
+### Features
+- give grants a title from holder and scope ([#35](https://github.com/xtr-dev/payload-permissions/issues/35)) ([a07e1df](https://github.com/xtr-dev/payload-permissions/commit/a07e1df894039046e2f1db24146a7e3cc6e1aa39))
+
+### Other
+- apply the documentation style ([#37](https://github.com/xtr-dev/payload-permissions/issues/37)) ([96027c7](https://github.com/xtr-dev/payload-permissions/commit/96027c74150f9bfeda93cb5fbbc2ce28543adcb4))
+- link the shared documentation style rule ([#36](https://github.com/xtr-dev/payload-permissions/issues/36)) ([e8d05dc](https://github.com/xtr-dev/payload-permissions/commit/e8d05dcee3243be38b5651b6b0801bec9c02c6a5))
+- pin the upgrade test to the v1 tag of the shared workflows ([#34](https://github.com/xtr-dev/payload-permissions/issues/34)) ([561c48e](https://github.com/xtr-dev/payload-permissions/commit/561c48ead4d78dd98ab586de1d449d3762ff0ff1))
+- run the shared upgrade test ([#33](https://github.com/xtr-dev/payload-permissions/issues/33)) ([b656511](https://github.com/xtr-dev/payload-permissions/commit/b656511cf7037e399e17256eae3c617437083b80))
+
 ## [0.1.1](https://github.com/xtr-dev/payload-permissions/compare/v0.1.0...v0.1.1) - 2026-12-16
 
 ### Fixes
