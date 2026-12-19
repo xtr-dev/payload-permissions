@@ -63,7 +63,9 @@ To make a grant in an organisation reach posts, give posts an `organisation` fie
 
 `*` in a grant means every capability within that grant's scope and nothing outside it.
 
-A grant does not reach the documents that a document in its scope relates to. A booking in the scope of a workshop has a `member` field that points at a user. An instructor who reads the bookings of their workshop reads the booking, and reads the member only if the access of the users collection lets them. Where it does not, the API returns the id and the admin panel shows `Untitled - ID: 3` in place of the name. If holders should read those related documents, say so in the read access of the related collection. One way is to derive it from the scoped collection: read the bookings with the access of the user, and allow the users that those bookings name.
+A grant does not reach the documents that a document in its scope relates to. A booking in the scope of a workshop has a `member` field that points at a user. An instructor who reads the bookings of their workshop reads the booking, and reads the member only if the access of the users collection lets them.
+
+Where it does not, the API returns the id and the admin panel shows `Untitled - ID: 3` in place of the name. If holders should read those related documents, say so in the read access of the related collection. One way is to derive it from the scoped collection: read the bookings with the access of the user, and allow the users that those bookings name.
 
 ```ts
 // src/collections/Users.ts
@@ -90,7 +92,9 @@ The query runs on every read of a user by somebody who is not let in by another 
 
 A holder who may update a document may take it out of a scope, also out of one where they hold nothing, as long as it stays in another. An update that leaves the document in no scope at all is refused unless the user holds `<slug>:update` everywhere: only such users reach a document without a scope. The message is `Taking this document out of every scope needs this capability everywhere: "<capability>".`
 
-A `scopedBy` field cannot be localized, and neither can the `userField` or `membersField` of a group. The plugin refuses such a config when it is built. With a value per locale, a document would be in one scope in English and in another in Dutch, and who may read or write it would depend on the locale of the request. A `userField` or `membersField` must also be a field at the top level of its document. A path into a group field, such as `profile.teams`, is refused.
+A `scopedBy` field cannot be localized, and neither can the `userField` or `membersField` of a group. The plugin refuses such a config when it is built. With a value per locale, a document would be in one scope in English and in another in Dutch, and who may read or write it would depend on the locale of the request.
+
+A `userField` or `membersField` must also be a field at the top level of its document. A path into a group field, such as `profile.teams`, is refused.
 
 ## Nested folders
 
@@ -110,9 +114,13 @@ A scoped holder gets a `Where` on read, update and delete. Creating a document a
 
 - **Create.** A scoped holder may create a document when the data names at least one scope and they hold `<slug>:create` in every scope it names. A post without a `team` is refused, and so is a post with a team where they hold nothing. A scope does not have to come from the request body: the `defaultValue` of a `scopedBy` field counts, and so does every scope of the document that a duplicate copies.
 - **Duplicate.** A duplicate is a create. The copy starts with the scopes of the copied document, and the data sent with the duplicate replaces the fields it names. The user must hold `<slug>:create` in every scope the copy ends up in. A user who can read a post of another team, through an organisation for instance, cannot copy it unless they also hold `posts:create` in that team, or send a `team` of their own with the duplicate.
-- **Update.** If the data sets a `scopedBy` field, every value it adds must be a scope where the user holds `<slug>:update`. A scoped holder cannot move a document into a scope where they do not hold the capability. Repeating a scope the document is already in adds nothing, so saving a post of your team that also has an organisation where you hold nothing works, and so does saving a document whose `scopedBy` field lists several teams of which you hold one, in any order. A bulk update that names such a scope writes the documents that are in it already and leaves the others alone. An update that names more than 20 scopes where the user holds nothing is refused whatever the document is in. The plugin stores the list as it was sent: a scope named twice is stored twice, and which forms of an id are accepted is the database adapter's validation.
+- **Update.** If the data sets a `scopedBy` field, every value it adds must be a scope where the user holds `<slug>:update`. A scoped holder cannot move a document into a scope where they do not hold the capability. Repeating a scope the document is already in adds nothing, so saving a post of your team that also has an organisation where you hold nothing works, and so does saving a document whose `scopedBy` field lists several teams of which you hold one, in any order.
 
-`perms.crud` and `perms.can` make these checks in the access function. The plugin also adds hooks to every collection with a `scopedBy` field, which make the checks again on the document itself, for two reasons. First, a collection whose access you wrote by hand cannot become a way to put a document in a scope where the user holds nothing. Second, Payload does not hand the incoming data to update access on every route: a bulk update on Payload 3.67.0 gets none, and a version restore never does. Restoring a version that would put the document in a scope where the user does not hold `<slug>:update` is refused by these hooks.
+  A bulk update that names such a scope writes the documents that are in it already and leaves the others alone. An update that names more than 20 scopes where the user holds nothing is refused whatever the document is in. The plugin stores the list as it was sent: a scope named twice is stored twice, and which forms of an id are accepted is the database adapter's validation.
+
+`perms.crud` and `perms.can` make these checks in the access function. The plugin also adds hooks to every collection with a `scopedBy` field, which make the checks again on the document itself, for two reasons. First, a collection whose access you wrote by hand cannot become a way to put a document in a scope where the user holds nothing.
+
+Second, Payload does not hand the incoming data to update access on every route: a bulk update on Payload 3.67.0 gets none, and a version restore never does. Restoring a version that would put the document in a scope where the user does not hold `<slug>:update` is refused by these hooks.
 
 The two refuse with different messages. With `perms.crud` or `perms.can` the access function comes first, and the client gets `403` with Payload's own `You are not allowed to perform this action.` for a create or a move the request's data names. The hooks refuse with `403` and `You can only put this document in a scope where you hold this capability: "<capability>".` That is the message for what only they can see: a scope that comes from a field default or from a copied document, a restored version, and every refusal on a collection whose access you wrote yourself.
 

@@ -115,8 +115,10 @@ A user without `articles:publish` who tries to publish gets `403`. Over REST the
 
 ## Why the access function is not enough
 
-- **The Publish button.** The admin panel asks update access twice for a document: once with the data of the form, and once with `_status: 'published'`. The second answer decides whether the Publish button is shown. This is what Payload 3.94 and 3.96 do. `POST /api/articles/access/<id>` gives the same answers there when the body holds the data, and ignores the body on 3.67.0. An access function that looks at `data._status` therefore hides the button from a user who can only save drafts.
-- **A save that names no status.** `PATCH /api/articles/<id>` without `?draft=true` writes to the published document, with or without `_status` in the data. The access function sees no status in that data and allows it. The hook looks at the `draft` argument of the operation.
+- **The Publish button.** The admin panel asks update access twice for a document: once with the data of the form, and once with `_status: 'published'`. The second answer decides whether the Publish button is shown. This is what Payload 3.94 and 3.96 do.
+
+  `POST /api/articles/access/<id>` gives the same answers there when the body holds the data, and ignores the body on 3.67.0. An access function that looks at `data._status` therefore hides the button from a user who can only save drafts.
+- A save that names no status. `PATCH /api/articles/<id>` without `?draft=true` writes to the published document, with or without `_status` in the data. The access function sees no status in that data and allows it. The hook looks at the `draft` argument of the operation.
 - **Unpublishing.** `_status: 'draft'` in a save that is not a draft save takes the article offline. The hook treats it like any other write to the published document.
 - **A bulk update.** An update with a `where` has no document id. The hook does not know which articles it will reach, so it asks for `articles:publish` everywhere.
 - **A version restore.** Restoring a version writes that version over the published document. Payload gives update access no data for a restore. In the hook, `args.id` of a `restoreVersion` operation is the id of the version, and the article is the version's `parent`.
@@ -124,7 +126,7 @@ A user without `articles:publish` who tries to publish gets `403`. Over REST the
 
 ## What to check in your own application
 
-- **Other code that reads the document.** A page, a price calculation or an email that reads the article with `draft: true` shows the draft. Read without `draft` where the published text is meant.
+- Other code that reads the document. A page, a price calculation or an email that reads the article with `draft: true` shows the draft. Read without `draft` where the published text is meant.
 - **Scheduled publishing.** Payload runs it as a job, later, with access overridden. The hook does not check it. Who may schedule is decided by who may write the schedule.
 - **Create.** A user who may create an article can create it as published. Ask for `articles:publish` in `create` access in the same way if that should need the capability.
 - **Autosave.** An autosave is a draft save and passes.

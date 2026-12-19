@@ -172,8 +172,8 @@ With this config:
 | Member of tenant One, with the `reader` role on the user document | The pages of One. A role that counts everywhere still stops at the tenants the user is a member of |
 | Holder of `*` everywhere, member of no tenant | The pages of every tenant |
 
-- **List multi-tenant before this plugin.** It adds the `tenant` field, and this plugin checks while the config is built that every `scopedBy` field exists. In the other order the config fails with `permissionsPlugin: "pages" has no field "tenant" at its top level (scopedBy tenant).`
-- **Put `perms.crud(slug)` in the collection's own `access`, and keep tenant collections out of `enforce`.** Multi-tenant wraps the access functions a collection has when it runs. `enforce` replaces them afterwards, wrapper included, and the tenant rule is gone: a member of One with `pages:read` everywhere then reads the pages of Two as well.
+- List multi-tenant before this plugin. It adds the `tenant` field, and this plugin checks while the config is built that every `scopedBy` field exists. In the other order the config fails with `permissionsPlugin: "pages" has no field "tenant" at its top level (scopedBy tenant).`
+- Put `perms.crud(slug)` in the collection's own `access`, and keep tenant collections out of `enforce`. Multi-tenant wraps the access functions a collection has when it runs. `enforce` replaces them afterwards, wrapper included, and the tenant rule is gone: a member of One with `pages:read` everywhere then reads the pages of Two as well.
 - **Roles per tenant** are grants with the tenant as scope, as in the table. Store them in the grants collection, or add a `roles` field to each row of multi-tenant's `tenants` array on the user and read it in a [grant resolver](https://github.com/xtr-dev/payload-permissions/blob/main/docs/scopes.md#memberships-you-already-store).
 - **`userHasAccessToAllTenants`** is synchronous and receives only the user. `(user) => perms.userIsSuperUser(user)` fits it: it reads the `permissions` field that the plugin puts on the user of every request, whether the user logged in with a cookie, a token or an API key.
 
